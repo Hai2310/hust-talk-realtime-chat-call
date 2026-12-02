@@ -5,7 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
-
+import { loadSnapshot, saveSnapshot } from './storage.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -134,7 +134,7 @@ interface CallRecord {
 }
 
 // Initial HUST Users
-const users: User[] = [
+let users: User[] = [
   {
     id: 'user-1',
     name: 'Minh Hải',
@@ -198,7 +198,7 @@ const users: User[] = [
 ];
 
 // Initial Conversations
-const conversations: Conversation[] = [
+let conversations: Conversation[] = [
   {
     id: 'conv-group-1',
     type: 'group',
@@ -261,7 +261,7 @@ const conversations: Conversation[] = [
 ];
 
 // Initial Messages
-const messages: Message[] = [
+let messages: Message[] = [
   // Messages in K68 Group
   {
     id: 'msg-g1-1',
@@ -533,14 +533,24 @@ app.put('/api/users/profile', (req: Request, res: Response) => {
   const { name, bio, statusMessage, status, faculty } = req.body;
   const userIndex = users.findIndex((u) => u.id === currentActiveUserId);
   if (userIndex !== -1) {
-    users[userIndex] = {
+    const updatedUser: User = {
       ...users[userIndex],
       name: name ?? users[userIndex].name,
       bio: bio ?? users[userIndex].bio,
       statusMessage: statusMessage ?? users[userIndex].statusMessage,
       status: status ?? users[userIndex].status,
       faculty: faculty ?? users[userIndex].faculty,
-    };
+    }
+    const nextUsers = users.map((user, index) => 
+      index === userIndex ? updatedUser : user
+    );
+    try {
+      saveSnapshot({ users: nextUsers, conversations, messages });
+    } catch(error){
+      console.error('Không lưu được snapshot', error);
+      return res.status(500).json({ error: 'Không lưu được hồ sơ'});
+    }
+    users[userIndex] = updatedUser;
     io.emit('presence:update', { userId: users[userIndex].id, status: users[userIndex].status });
     return res.json({ success: true, user: users[userIndex] });
   }
@@ -593,8 +603,8 @@ app.post('/api/conversations/direct', (req: Request, res: Response) => {
   if (!targetUserId || targetUserId === myUserId) {
     return res.status(400).json({ error: 'Invalid target user' });
   }
-
-  // Check if direct conversation already exists
+  // Check if direct conversation already 
+  // exists
   const existing = conversations.find(
     (c) =>
       c.type === 'direct' &&
@@ -1017,6 +1027,23 @@ io.on('connection', (socket) => {
 const PORT = process.env.PORT || 3000;
 
 async function startServer() {
+  const data = await loadSnapshot();
+  if(data !== undefined){
+    if(typeof data !== 'object' || data === null){
+      throw new Error('Snapshot phải là JSON');
+    }
+    const snapshot = data as {
+      users?: User[];
+      conversations?: Conversation[];
+      messages?: Message[];
+    };
+    if(!Array.isArray(snapshot.users) || !Array.isArray(snapshot.conversations) || !Array.isArray(snapshot.messages)){
+      throw new Error('Snapshot phải có đủ 3 trường users, conversations, messages');
+    }
+    users = snapshot.users;
+    conversations = snapshot.conversations;
+    messages = snapshot.messages;
+  }
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
