@@ -1,10 +1,15 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
+import 'dotenv/config';
+import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
 import { loadSnapshot, saveSnapshot } from './storage.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -391,7 +396,7 @@ const callRecords: CallRecord[] = [
 
 // Active user tracking
 let currentActiveUserId = 'user-1';
-
+let passwordHashes: Record<string, string> = {};
 // Socket mapping: userId -> Set of socketIds
 const userSockets = new Map<string, Set<string>>();
 // Socket to userId mapping
@@ -402,9 +407,37 @@ const socketToUser = new Map<string, string>();
 // ==========================================
 
 // Current authenticated user
-app.get('/api/auth/me', (_req: Request, res: Response) => {
-  const user = users.find((u) => u.id === currentActiveUserId) || users[0];
-  res.json({ success: true, user });
+function requireAuth(req: Request, res: Response, next: NextFunction){
+  const authorization = req.get('Authorization');
+  if(!authorization?.startsWith('Bearer ')){
+    return res.status(401).json({ error: 'Cần phải đăng nhập' });
+  }
+  // lấy khoá
+  const secret = process.env.JWT_SECRET;
+  if(!secret){
+    return res.status(500).json({ error: 'server chưa có JWT_SECRET' });
+  }
+  // tách token
+  const token = authorization.slice('Bearer '.length).trim();
+  // xác minh token để lấy ID
+  try {
+    const payload = jwt.verify(token, secret, {algorithms: ['HS256']});
+    if(typeof payload === 'string' || typeof payload.sub !== 'string'){
+      return res.status(401).json({ error: 'Token không hợp lệ' });
+    }
+    // khi đăng nhập đã kí sub: user.id nên payload.sub là ID người dùng
+    const user = users.find((u) => u.id === payload.sub);
+    if(!user){
+      return res.status(401).json({ error: 'Tài khoản không còn tồn tại' });
+    }
+    res.locals.user = user;
+    next(); // chạy tiếp hàm xử lí api/auth/me
+  }catch{
+    return res.status(401).json({ error: 'Token không hợp lệ hoặc đã hết hạn' });
+  }
+}
+app.get('/api/auth/me', requireAuth, (_req: Request, res: Response) => {
+  return res.json({ success: true, user: res.locals.user });
 });
 
 // Real Google Authentication
@@ -467,60 +500,87 @@ app.post('/api/auth/switch-demo', (req: Request, res: Response) => {
 });
 
 // Login
-app.post('/api/auth/login', (req: Request, res: Response) => {
-  const { email } = req.body;
-  const user = users.find((u) => u.email.toLowerCase() === (email || '').toLowerCase()) || users[0];
-  currentActiveUserId = user.id;
-  res.json({ success: true, user, token: `jwt-token-${user.id}` });
+app.post('/api/auth/login', async (req: Request, res: Response) => {
+  const { email, password } = req.body ?? {};
+  if(typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password || Buffer.byteLength(password, 'utf8') > 72){
+    return res.status(400).json({ error: "Email hoặc mật khẩu không hợp lệ" });
+  }
+  const secret = process.env.JWT_SECRET;
+  if(!secret){
+    return res.status(500).json({ error: "server chưa có JWT_SECRET" });
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  const user = users.find((u) => u.email.trim().toLowerCase() === cleanEmail);
+  const hash = user ? passwordHashes[user.id] : undefined;
+  try {
+    if(!user || !hash || !(await bcrypt.compare(password, hash))){
+      return res.status(401).json({ error: 'Email hoặc mật khẩu không đúng' });
+    }
+    const token = jwt.sign({ sub: user.id}, secret, {expiresIn: '1h'});
+    return res.json({ success: true, user, token});
+
+  }catch(error){
+    console.error('Lỗi đăng nhập', error);
+    res.status(500).json({error: 'Không xử lí được yêu cầu đăng nhập' });
+  }
 });
 
 // Register: Bắt buộc phải có Tên và ID (MSSV)
-app.post('/api/auth/register', (req: Request, res: Response) => {
-  const { name, email, mssv, faculty, id: customId } = req.body;
+app.post('/api/auth/register', async (req: Request, res: Response) => {
+  const { name, email, mssv, password } = req.body ?? {};
 
-  if (!name || !String(name).trim() || !mssv || !String(mssv).trim()) {
-    return res.status(400).json({ error: 'Họ tên và Mã ID/MSSV là bắt buộc khi đăng ký tài khoản.' });
+  if (
+    typeof name !== 'string' || !name.trim() ||
+    typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
+    typeof mssv !== 'string' || !mssv.trim() ||
+    typeof password !== 'string' || password.length < 8 ||
+    Buffer.byteLength(password, 'utf8') > 72
+  ) {
+    return res.status(400).json({ error: 'Thông tin đăng ký không hợp lệ' });
   }
 
-  const cleanName = String(name).trim();
-  const cleanMssv = String(mssv).trim();
-  const cleanId = String(customId || cleanMssv).trim();
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanMssv = mssv.trim();
 
-  // Kiểm tra trùng ID hoặc email nếu cần, hoặc tái sử dụng
-  const existingUser = users.find((u) => u.id === cleanId || (u.mssv && u.mssv === cleanMssv));
-  if (existingUser) {
-    existingUser.name = cleanName;
-    if (email) existingUser.email = String(email).trim();
-    currentActiveUserId = existingUser.id;
-    return res.json({ success: true, user: existingUser, token: `jwt-token-${existingUser.id}` });
-  }
+  try {
+    const hash = await bcrypt.hash(password, 12);
 
-  const newUser: User = {
-    id: cleanId,
-    name: cleanName,
-    email: (email ? String(email).trim() : `${cleanMssv}@sis.hust.edu.vn`),
-    avatar: `https://images.unsplash.com/photo-${1534528741775 + (users.length % 5)}?w=150&auto=format&fit=crop&q=80`,
-    mssv: cleanMssv,
-    faculty: faculty || 'Trường CNTT & TT',
-    bio: `Sinh viên Đại học Bách khoa Hà Nội (ID: ${cleanMssv})`,
-    status: 'online',
-    role: 'student',
-  };
-  users.push(newUser);
+    const alreadyExists = users.some(
+      (u) => u.email.trim().toLowerCase() === cleanEmail || u.mssv === cleanMssv
+    );
 
-  // Thêm thành viên vào các nhóm thảo luận mặc định
-  conversations.forEach((conv) => {
-    if (conv.type === 'group' && !conv.members.some((m) => m.userId === newUser.id)) {
-      conv.members.push({
-        userId: newUser.id,
-        role: 'member',
-        joinedAt: new Date().toISOString(),
-      });
+    if (alreadyExists) {
+      return res.status(409).json({ error: 'Email hoặc MSSV đã được dùng' });
     }
-  });
 
-  currentActiveUserId = newUser.id;
-  res.json({ success: true, user: newUser, token: `jwt-token-${newUser.id}` });
+    const user: User = {
+      id: randomUUID(),
+      name: name.trim(),
+      email: cleanEmail,
+      mssv: cleanMssv,
+      avatar: '',
+      status: 'offline',
+      role: 'student',
+    };
+
+    const nextUsers = [...users, user];
+    const nextHashes = { ...passwordHashes, [user.id]: hash };
+
+    saveSnapshot({
+      users: nextUsers,
+      conversations,
+      messages,
+      passwordHashes: nextHashes,
+    });
+
+    users = nextUsers;
+    passwordHashes = nextHashes;
+
+    return res.status(201).json({ success: true, user });
+  } catch (error) {
+    console.error('Lỗi đăng ký:', error);
+    return res.status(500).json({ error: 'Không lưu được tài khoản' });
+  }
 });
 
 // Get all users
@@ -529,9 +589,10 @@ app.get('/api/users', (_req: Request, res: Response) => {
 });
 
 // Update profile
-app.put('/api/users/profile', (req: Request, res: Response) => {
+app.put('/api/users/profile', requireAuth, (req: Request, res: Response) => {
   const { name, bio, statusMessage, status, faculty } = req.body;
-  const userIndex = users.findIndex((u) => u.id === currentActiveUserId);
+  const loggnedInUser: User = res.locals.user;
+  const userIndex = users.findIndex((u) => u.id === loggnedInUser.id);
   if (userIndex !== -1) {
     const updatedUser: User = {
       ...users[userIndex],
@@ -545,7 +606,7 @@ app.put('/api/users/profile', (req: Request, res: Response) => {
       index === userIndex ? updatedUser : user
     );
     try {
-      saveSnapshot({ users: nextUsers, conversations, messages });
+      saveSnapshot({ users: nextUsers, conversations, messages, passwordHashes });
     } catch(error){
       console.error('Không lưu được snapshot', error);
       return res.status(500).json({ error: 'Không lưu được hồ sơ'});
@@ -558,8 +619,8 @@ app.put('/api/users/profile', (req: Request, res: Response) => {
 });
 
 // Get conversations for current user
-app.get('/api/conversations', (req: Request, res: Response) => {
-  const userId = (req.query.userId as string) || currentActiveUserId;
+app.get('/api/conversations', requireAuth, (_req: Request, res: Response) => {
+  const userId = res.locals.user.id;
   const userConvs = conversations.filter((c) => c.members.some((m) => m.userId === userId));
 
   // Attach last message and dynamic name for direct chats
@@ -596,9 +657,9 @@ app.get('/api/conversations', (req: Request, res: Response) => {
 });
 
 // Create new direct conversation or get existing
-app.post('/api/conversations/direct', (req: Request, res: Response) => {
-  const { targetUserId } = req.body;
-  const myUserId = currentActiveUserId;
+app.post('/api/conversations/direct', requireAuth, (req: Request, res: Response) => {
+  const { targetUserId } = req.body ?? {};
+  const myUserId = res.locals.user.id;
 
   if (!targetUserId || targetUserId === myUserId) {
     return res.status(400).json({ error: 'Invalid target user' });
@@ -617,6 +678,9 @@ app.post('/api/conversations/direct', (req: Request, res: Response) => {
   }
 
   const targetUser = users.find((u) => u.id === targetUserId);
+  if(!targetUser){
+    res.status(404).json({ error: 'Người dùng không tồn tại' });
+  }
   const newConv: Conversation = {
     id: `conv-direct-${Date.now()}`,
     type: 'direct',
@@ -632,7 +696,6 @@ app.post('/api/conversations/direct', (req: Request, res: Response) => {
   };
 
   conversations.unshift(newConv);
-  io.emit('conversation:new', newConv);
   res.json({ success: true, conversation: newConv });
 });
 
@@ -680,17 +743,47 @@ app.post('/api/conversations/group', (req: Request, res: Response) => {
 });
 
 // Get messages of a conversation
-app.get('/api/conversations/:id/messages', (req: Request, res: Response) => {
+app.get('/api/conversations/:id/messages', requireAuth, (req: Request, res: Response) => {
   const { id } = req.params;
+  const userId = res.locals.user.id;
+
+  const conversation = conversations.find((c) => c.id === id);
+  if(!conversation){
+    return res.status(404).json({ error: 'Phòng không tồn tại' });
+  }
+  const isMember = conversation.members.some((m) => m.userId === userId);
+  if(!isMember){
+    return res.status(403).json({ error: 'Bạn không phải thành viên của phòng chat' });
+  }
   const convMsgs = messages.filter((m) => m.conversationId === id);
-  res.json({ success: true, messages: convMsgs });
+  return res.json({ success: true, messages: convMsgs });
 });
 
 // Send message
-app.post('/api/conversations/:id/messages', (req: Request, res: Response) => {
+app.post('/api/conversations/:id/messages', requireAuth, (req: Request, res: Response) => {
   const { id } = req.params;
-  const { content, type, attachments, replyTo } = req.body;
-  const sender = users.find((u) => u.id === currentActiveUserId) || users[0];
+  const { content, type, attachments, replyTo } = req.body ?? {};
+  const sender: User = res.locals.user;
+  // tìm id phòng
+  const conversation = conversations.find((c) => c.id === id);
+  if (!conversation) {
+    return res.status(404).json({ error: 'Phòng không tồn tại' });
+  }
+  // kiểm tra token hiện tại có nằm trong phòng không
+  const isMember = conversation.members.some((m) => m.userId === sender.id);
+  if (!isMember) {
+    return res.status(403).json({ error: 'Bạn không phải thành viên của phòng' });
+  }
+
+  const messageType = type ?? 'text';
+  if (!['text', 'image', 'file', 'audio'].includes(messageType)) {
+    return res.status(400).json({ error: 'Loại tin nhắn không hợp lệ' });
+  }
+
+  const text = typeof content === 'string' ? content : '';
+  if (messageType === 'text' && !text.trim()) {
+    return res.status(400).json({ error: 'Tin nhắn không được để trống' });
+  }
 
   const newMsg: Message = {
     id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -698,27 +791,30 @@ app.post('/api/conversations/:id/messages', (req: Request, res: Response) => {
     senderId: sender.id,
     senderName: sender.name,
     senderAvatar: sender.avatar,
-    content: content || '',
-    type: type || 'text',
+    content: text,
+    type: messageType,
     attachments,
     replyTo,
     createdAt: new Date().toISOString(),
     status: 'sent',
   };
-
-  messages.push(newMsg);
-
-  // Update conversation updatedAt
-  const conv = conversations.find((c) => c.id === id);
-  if (conv) {
-    conv.updatedAt = newMsg.createdAt;
+  const nextMessages = [...messages, newMsg];
+  const nextConversations = conversations.map((room) => room.id === id ? {...room, updatedAt: newMsg.createdAt} : room);
+  try{
+    saveSnapshot({users, conversations: nextConversations, messages: nextMessages, passwordHashes});
+  }catch(error){
+    console.error('Không lưu được tin nhắn', error);
+    return res.status(500).json({ error: 'Không lưu được tin nhắn' });
   }
-
-  // Broadcast to all participants via Socket.io
+  messages = nextMessages;
+  conversations = nextConversations;
   io.to(id).emit('message:new', newMsg);
-  io.emit('conversation:updated', { conversationId: id, lastMessage: newMsg });
+  io.to(id).emit('conversation:updated', {
+    conversationId: id,
+    lastMessage: newMsg,
+  });
 
-  res.json({ success: true, message: newMsg });
+  return res.json({ success: true, message: newMsg });
 });
 
 // Add reaction
@@ -1036,6 +1132,7 @@ async function startServer() {
       users?: User[];
       conversations?: Conversation[];
       messages?: Message[];
+      passwordHashes?: Record<string, string>;
     };
     if(!Array.isArray(snapshot.users) || !Array.isArray(snapshot.conversations) || !Array.isArray(snapshot.messages)){
       throw new Error('Snapshot phải có đủ 3 trường users, conversations, messages');
@@ -1043,6 +1140,7 @@ async function startServer() {
     users = snapshot.users;
     conversations = snapshot.conversations;
     messages = snapshot.messages;
+    passwordHashes = snapshot.passwordHashes ?? {};
   }
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
