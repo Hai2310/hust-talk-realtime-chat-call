@@ -700,16 +700,30 @@ app.post('/api/conversations/direct', requireAuth, (req: Request, res: Response)
 });
 
 // Create group conversation
-app.post('/api/conversations/group', (req: Request, res: Response) => {
-  const { name, description, memberIds } = req.body;
-  const myUserId = currentActiveUserId;
+app.post('/api/conversations/group', requireAuth, (req: Request, res: Response) => {
+  const { name, description, memberIds } = req.body ?? {};
+  const myUserId: string = res.locals.user.id;
+  if(typeof name !== 'string' || !name.trim()){
+    return res.status(400).json({ error: 'Tên nhóm không được để trống' });
+  }
+  if(description !== undefined && typeof description !== 'string'){
+    return res.status(400).json({ error: 'Mô tả nhóm phải là văn bản' });
+  }
+  if(!Array.isArray(memberIds) || memberIds.some((id) => typeof id !== 'string' || !id.trim())){
+    return res.status(400).json({ error: 'memberIds phải là danh sách ID của người dùng' });
+  }
 
-  const allMemberIds = Array.from(new Set([myUserId, ...(memberIds || [])]));
-
+  const allMemberIds = [...new Set<string>([myUserId, ...memberIds])];
+  if(allMemberIds.length < 2){
+    return res.status(400).json({ error: 'Hãy chọn ít nhất 1 người khác' });
+  }
+  if(allMemberIds.some((id) => !users.some((user) => user.id === id))){
+    return res.status(404).json({ error: 'Trong danh sách có thành viên không tồn tại' });
+  }
   const newGroup: Conversation = {
     id: `conv-group-${Date.now()}`,
     type: 'group',
-    name: name || 'Nhóm Bách Khoa mới',
+    name: name.trim(),
     description: description || 'Nhóm thảo luận học tập & nghiên cứu',
     avatar: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=150&auto=format&fit=crop&q=80',
     createdBy: myUserId,
@@ -721,8 +735,6 @@ app.post('/api/conversations/group', (req: Request, res: Response) => {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-
-  conversations.unshift(newGroup);
 
   // Add initial system message
   const creator = users.find((u) => u.id === myUserId);
@@ -736,10 +748,28 @@ app.post('/api/conversations/group', (req: Request, res: Response) => {
     type: 'system',
     createdAt: new Date().toISOString(),
   };
-  messages.push(welcomeMsg);
-
-  io.emit('conversation:new', newGroup);
-  res.json({ success: true, conversation: newGroup });
+  const nextConversations = [newGroup, ...conversations];
+  const nextMessages = [...messages, welcomeMsg];
+  try{
+    saveSnapshot({
+      users,
+      conversations: nextConversations,
+      messages: nextMessages,
+      passwordHashes
+    });
+  }catch(error){
+    console.error('Không lưu được nhóm');
+    return res.status(500).json({ error: 'Không lưu được nhóm' });
+  }
+  conversations = nextConversations;
+  messages = nextMessages;
+  for(const memberId of allMemberIds){
+    const socketIds = userSockets.get(memberId);
+    if(socketIds?.size){
+      io.to([...socketIds]).emit('conversation:new', newGroup);
+    }
+  }
+  return res.json({ success: true, conversation: newGroup });
 });
 
 // Get messages of a conversation
@@ -755,8 +785,31 @@ app.get('/api/conversations/:id/messages', requireAuth, (req: Request, res: Resp
   if(!isMember){
     return res.status(403).json({ error: 'Bạn không phải thành viên của phòng chat' });
   }
+  const {limit: rawLimit, before} = req.query;
+  let limit = 20;
+  if(rawLimit !== undefined){
+    if(typeof rawLimit !== 'string' || !/^\d+$/.test(rawLimit)){
+      return res.status(400).json({ error: 'limit phải là số nguyên' });
+    }
+    limit = Number(rawLimit);
+    if(limit < 1 || limit > 50){
+      return res.status(400).json({ error: 'limit nằm trong khoảng từ 1 đến 50' });
+    }
+  }
   const convMsgs = messages.filter((m) => m.conversationId === id);
-  return res.json({ success: true, messages: convMsgs });
+  let end = convMsgs.length;
+  if(before !== undefined){
+    if(typeof before !== 'string'){
+      return res.status(400).json({ error: 'before phải là ID tin nhắn' });
+    }
+    end = convMsgs.findIndex((m) => m.id === before);
+    if(end === -1){
+      return res.status(400).json({ error: 'Không tìm thấy mốc tin nhắn trong phòng' });
+    }
+  }
+  const start = Math.max(0, end - limit);
+  const page = convMsgs.slice(start, end);
+  return res.json({ success: true, messages: page, nextBefore: start > 0 ? page[0].id : null,  });
 });
 
 // Send message
@@ -919,30 +972,55 @@ app.post('/api/contacts/add', (req: Request, res: Response) => {
 // ==========================================
 // Socket.IO Real-time & WebRTC Signaling
 // ==========================================
-
+io.use((socket, next) => {
+  const token = socket.handshake.auth.token;
+  const secret = process.env.JWT_SECRET;
+  if(typeof token !== 'string' || !token){
+    return next(new Error('Cần đăng nhập'));
+  }
+  if(!secret){
+    return next(new Error('Server chưa có JWT_SECRET'));
+  }
+  try{
+    const payload = jwt.verify(token, secret, {algorithms: ['HS256']});
+    if(typeof payload === 'string' || typeof payload.sub !== 'string'){
+      return next(new Error('Token không hợp lệ'));
+    }
+    const user = users.find((u) => u.id === payload.sub);
+    if(!user){
+      return next(new Error('Tài khoản không tồn tại'));
+    }
+    socket.data.userId = user.id;
+    return next();
+  }catch{
+    return next(new Error('Token không hợp lệ hoặc đã hết hạn'))
+  }
+})
 io.on('connection', (socket) => {
-  // Associate socket with user
-  socket.on('auth:join', ({ userId }) => {
-    if (!userId) return;
-    socketToUser.set(socket.id, userId);
-
-    if (!userSockets.has(userId)) {
-      userSockets.set(userId, new Set());
-    }
-    userSockets.get(userId)!.add(socket.id);
-
-    // Update user status to online
-    const user = users.find((u) => u.id === userId);
-    if (user && user.status === 'offline') {
-      user.status = 'online';
-    }
-
-    io.emit('presence:update', { userId, status: 'online' });
-  });
-
+  const userId: string = socket.data.userId;
+  socketToUser.set(socket.id, userId);
+  const sockets = userSockets.get(userId) ?? new Set<string>();
+  sockets.add(socket.id);
+  userSockets.set(userId, sockets);
+  const user = users.find((u) => u.id === userId);
+  if(user && user.status === 'offline'){
+    user.status = 'online';
+  }
+  io.emit('presence:update', {userId, status: 'online'});
   // Join a conversation room for real-time messages & typing
-  socket.on('conversation:join', (conversationId) => {
-    socket.join(conversationId);
+  socket.on('conversation:join', (conversationId: unknown, ack?: Function) => {
+    const room = conversations.find((c) => c.id === conversationId);
+    const isMember = room?.members.some((m) => m.userId === userId);
+    if(!room || !isMember){
+      if(typeof ack === 'function'){
+        ack({ success: false, error: 'Không có quyền vào phòng' });
+      }
+      return;
+    }
+    socket.join(room.id);
+    if(typeof ack === 'function'){
+      ack({ success: true });
+    }
   });
 
   socket.on('conversation:leave', (conversationId) => {
