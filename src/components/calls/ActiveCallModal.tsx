@@ -23,6 +23,8 @@ interface ActiveCallModalProps {
   callType: 'audio' | 'video';
   isCaller: boolean;
   webrtcManager: WebRTCManager;
+  /** True once the local camera/mic stream has been acquired. */
+  localStreamReady?: boolean;
   onEndCall: (duration: number) => void;
 }
 
@@ -31,6 +33,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   callType,
   isCaller,
   webrtcManager,
+  localStreamReady = true,
   onEndCall,
 }) => {
   const { t } = useLanguage();
@@ -38,7 +41,8 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   const [isVideoDisabled, setIsVideoDisabled] = useState(callType === 'audio');
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<string>('connected');
+  const [connectionStatus, setConnectionStatus] = useState<string>('connecting');
+  const [rttMs, setRttMs] = useState<number | null>(null);
   const [duration, setDuration] = useState(0);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [localAudioLevel, setLocalAudioLevel] = useState(0);
@@ -48,13 +52,30 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const modalContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Timer
+  // Timer only runs while the peers are actually connected
   useEffect(() => {
+    if (connectionStatus !== 'connected') return;
     const timer = setInterval(() => {
       setDuration((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [connectionStatus]);
+
+  // Real round-trip time from WebRTC stats
+  useEffect(() => {
+    if (connectionStatus !== 'connected') return;
+    let cancelled = false;
+    const poll = async () => {
+      const rtt = await webrtcManager.getRoundTripTimeMs();
+      if (!cancelled) setRttMs(rtt);
+    };
+    poll();
+    const timer = setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [connectionStatus, webrtcManager]);
 
   // Bind WebRTC media streams & audio levels
   useEffect(() => {
@@ -92,7 +113,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
     return () => {
       webrtcManager.onAudioLevels = undefined;
     };
-  }, [webrtcManager]);
+  }, [webrtcManager, localStreamReady]);
 
   const toggleMic = () => {
     const newState = !isMicMuted;
@@ -178,7 +199,9 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
               <span>•</span>
               <span className="text-gray-300 flex items-center gap-1 text-[11px]">
                 <Signal className="w-3 h-3 text-green-400" />
-                {connectionStatus === 'connected' ? 'P2P Direct • 24ms' : 'Connecting...'}
+                {connectionStatus === 'connected'
+                  ? `P2P Direct${rttMs !== null ? ` • ${rttMs}ms` : ''}`
+                  : 'Connecting...'}
               </span>
             </div>
           </div>
