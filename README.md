@@ -112,3 +112,17 @@ Server nạp sẵn 5 người dùng mẫu (đăng nhập bằng email, hoặc d�
 | `NODE_ENV` | — | `production` để phục vụ `dist/` thay vì Vite dev middleware |
 | `DISABLE_HMR` | — | `true` để tắt HMR và file watching của Vite |
 
+## Triển khai
+
+```bash
+npm run build   # tạo dist/
+npm start       # NODE_ENV=production tsx server.ts
+```
+
+Lưu ý khi triển khai:
+
+- Dữ liệu (người dùng, tin nhắn, cuộc gọi) nằm trong bộ nhớ nên **mất khi server khởi động lại**.
+- Tệp tải lên lưu ở `uploads/` trên đĩa cục bộ; cần volume bền vững nếu muốn giữ lại.
+- Gọi video qua mạng khác NAT nghiêm ngặt cần thêm TURN server (hiện chỉ cấu hình STUN).
+- Trình duyệt chỉ cho phép camera/micro trên `localhost` hoặc HTTPS.
+
