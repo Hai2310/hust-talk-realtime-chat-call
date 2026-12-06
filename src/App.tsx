@@ -83,9 +83,15 @@ function HustMessApp() {
   // WebRTC Manager reference
   const webrtcManagerRef = useRef<WebRTCManager>(new WebRTCManager());
 
+  // Call lifecycle helpers: local media readiness, answered flag and a short notice
+  const [localStreamReady, setLocalStreamReady] = useState(false);
+  const [callAnswered, setCallAnswered] = useState(false);
+  const [callNotice, setCallNotice] = useState<string | null>(null);
+
   // 1. Initial Load: User & Conversations & All Users
   useEffect(() => {
     async function initData() {
+      if (api.isLoggedOut()) return;
       try {
         const [me, userList] = await Promise.all([api.getMe(), api.getUsers()]);
         setCurrentUser(me);
@@ -112,15 +118,25 @@ function HustMessApp() {
   useEffect(() => {
     if (!activeConversationId) return;
 
+    let cancelled = false;
+    setMessages([]);
+    setReplyToMessage(null);
+    setConversations((prev) =>
+      prev.map((c) => (c.id === activeConversationId && c.unreadCount ? { ...c, unreadCount: 0 } : c))
+    );
+
     joinConversationRoom(activeConversationId);
-    api.getMessages(activeConversationId).then((msgs) => {
-      setMessages(msgs);
-    });
+    api
+      .getMessages(activeConversationId)
+      .then((msgs) => {
+        // Ignore a slow response that arrives after the user switched conversation
+        if (!cancelled) setMessages(msgs);
+      })
+      .catch((err) => console.error('[HustMess] Load messages error:', err));
 
     return () => {
-      if (activeConversationId) {
-        leaveConversationRoom(activeConversationId);
-      }
+      cancelled = true;
+      leaveConversationRoom(activeConversationId);
     };
   }, [activeConversationId]);
 
@@ -172,15 +188,46 @@ function HustMessApp() {
       if (newMsg.senderId !== currentUser.id) {
         soundEffects.playMessageReceived();
       }
+    });
 
-      // Update conversation preview in sidebar
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === newMsg.conversationId
-            ? { ...c, lastMessage: newMsg, updatedAt: newMsg.createdAt }
-            : c
-        )
-      );
+    // Sidebar preview + unread badge for every conversation of this user
+    // (message:new only reaches the conversation that is currently open).
+    socket.on('conversation:updated', ({ conversationId, lastMessage }) => {
+      let known = true;
+      setConversations((prev) => {
+        if (!prev.some((c) => c.id === conversationId)) {
+          known = false;
+          return prev;
+        }
+        const next = prev.map((c) => {
+          if (c.id !== conversationId) return c;
+          const incoming = lastMessage.senderId !== currentUser.id;
+          const isOpen = conversationId === activeConversationId;
+          return {
+            ...c,
+            lastMessage,
+            updatedAt: lastMessage.createdAt,
+            unreadCount: incoming && !isOpen ? (c.unreadCount || 0) + 1 : c.unreadCount || 0,
+          };
+        });
+        // Keep the most recently active conversation on top (pinned stay first)
+        return next.sort((a, b) => {
+          if (!!a.isPinned !== !!b.isPinned) return a.isPinned ? -1 : 1;
+          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        });
+      });
+
+      if (!known) {
+        api.getConversations(currentUser.id).then(setConversations).catch(console.error);
+      }
+      if (lastMessage.senderId !== currentUser.id && conversationId !== activeConversationId) {
+        soundEffects.playMessageReceived();
+      }
+    });
+
+    // Someone created a chat/group that includes us: reload to get per-user names
+    socket.on('conversation:new', () => {
+      api.getConversations(currentUser.id).then(setConversations).catch(console.error);
     });
 
     // Reaction update
@@ -220,12 +267,18 @@ function HustMessApp() {
 
     // WebRTC Signaling: Incoming Call
     socket.on('call:incoming', ({ callId, caller, callType, conversationId }) => {
+      // Already in a call: politely decline instead of stacking modals
+      if (activeCall) {
+        socket.emit('call:reject', { callId, callerUserId: caller.id });
+        return;
+      }
       setIncomingCall({ callId, caller, callType, conversationId });
     });
 
     // Call Accepted by Callee (for Caller)
     socket.on('call:accepted', async ({ callId, callee }) => {
-      if (activeCall && activeCall.isCaller) {
+      if (activeCall && activeCall.isCaller && activeCall.callId === callId) {
+        setCallAnswered(true);
         // Send WebRTC offer
         try {
           const offer = await webrtcManagerRef.current.createOffer();
@@ -237,14 +290,27 @@ function HustMessApp() {
     });
 
     // Call Rejected
-    socket.on('call:rejected', () => {
+    socket.on('call:rejected', ({ callId }) => {
+      if (activeCall && activeCall.callId !== callId) return;
       soundEffects.playCallEnd();
+      setCallNotice(t('callDeclined'));
       handleCloseCall();
     });
 
-    // Call Ended by partner
-    socket.on('call:ended', () => {
+    // Call Ended (or cancelled before being answered) by partner
+    socket.on('call:ended', ({ callId }) => {
+      // Caller hung up while our phone was still ringing
+      setIncomingCall((prev) => (prev && prev.callId === callId ? null : prev));
+      if (activeCall && activeCall.callId === callId) {
+        soundEffects.playCallEnd();
+        handleCloseCall();
+      }
+    });
+
+    // Recipient has no open socket
+    socket.on('call:failed', () => {
       soundEffects.playCallEnd();
+      setCallNotice(t('callUnavailable'));
       handleCloseCall();
     });
 
@@ -288,6 +354,9 @@ function HustMessApp() {
 
     return () => {
       socket.off('presence:update');
+      socket.off('conversation:updated');
+      socket.off('conversation:new');
+      socket.off('call:failed');
       socket.off('message:new');
       socket.off('message:reaction_updated');
       socket.off('message:pin_updated');
@@ -303,6 +372,22 @@ function HustMessApp() {
       socket.off('webrtc:ice-candidate');
     };
   }, [currentUser, activeConversationId, activeCall]);
+
+  // Give up on an outgoing call nobody answers within 45s (recorded as missed)
+  useEffect(() => {
+    if (!activeCall || !activeCall.isCaller || callAnswered) return;
+    const timer = setTimeout(() => {
+      setCallNotice(t('callNoAnswer'));
+      handleEndCall(0);
+    }, 45000);
+    return () => clearTimeout(timer);
+  }, [activeCall?.callId, callAnswered]);
+
+  useEffect(() => {
+    if (!callNotice) return;
+    const timer = setTimeout(() => setCallNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [callNotice]);
 
   // Current active conversation object
   const activeConversation =
@@ -391,7 +476,7 @@ function HustMessApp() {
 
   // Initiate 1-on-1 Call with instant UI response
   const handleStartCall = async (partner: User, callType: 'audio' | 'video') => {
-    if (!currentUser) return;
+    if (!currentUser || activeCall || incomingCall) return;
 
     try {
       const callId = `call-${Date.now()}`;
@@ -406,12 +491,16 @@ function HustMessApp() {
         conversationId: activeConversationId || undefined,
       });
 
+      setCallAnswered(false);
+      setLocalStreamReady(false);
+
       // Initialize local stream
       await webrtcManagerRef.current.initLocalStream(
         callType === 'video',
         true,
         currentUser.name
       );
+      setLocalStreamReady(true);
 
       socket.emit('call:invite', {
         targetUserId: partner.id,
@@ -433,6 +522,8 @@ function HustMessApp() {
         incomingCall.callType === 'video',
         true
       );
+      setLocalStreamReady(true);
+      setCallAnswered(true);
 
       const socket = getSocket();
       socket.emit('call:accept', {
@@ -483,6 +574,8 @@ function HustMessApp() {
   const handleCloseCall = () => {
     webrtcManagerRef.current.close();
     setActiveCall(null);
+    setLocalStreamReady(false);
+    setCallAnswered(false);
     // Refresh call history
     api.getCallHistory().then((res) => {
       if (res.success) setCallHistory(res.calls);
@@ -490,6 +583,18 @@ function HustMessApp() {
   };
 
   // Switch demo user
+  const handleLogout = () => {
+    if (activeCall) handleEndCall(0);
+    api.logout();
+    setShowSettings(false);
+    setShowProfile(false);
+    setIncomingCall(null);
+    setConversations([]);
+    setMessages([]);
+    setActiveConversationId(null);
+    setCurrentUser(null);
+  };
+
   const handleSwitchUser = async (userId: string) => {
     try {
       const newUser = await api.switchDemoUser(userId);
@@ -594,7 +699,7 @@ function HustMessApp() {
         unreadCount={0}
         onOpenProfile={() => setShowProfile(true)}
         onOpenSettings={() => setShowSettings(true)}
-        onLogout={() => setCurrentUser(null)}
+        onLogout={handleLogout}
       />
 
       {/* 2. Middle & Main Content based on activeNavTab */}
@@ -816,10 +921,7 @@ function HustMessApp() {
       {showSettings && (
         <SettingsModal
           currentUser={currentUser}
-          onLogout={() => {
-            setShowSettings(false);
-            setCurrentUser(null);
-          }}
+          onLogout={handleLogout}
           onClose={() => setShowSettings(false)}
         />
       )}
@@ -841,8 +943,19 @@ function HustMessApp() {
           callType={activeCall.callType}
           isCaller={activeCall.isCaller}
           webrtcManager={webrtcManagerRef.current}
+          localStreamReady={localStreamReady}
           onEndCall={handleEndCall}
         />
+      )}
+
+      {/* Short call status notice (declined, no answer, unavailable) */}
+      {callNotice && (
+        <div
+          role="status"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full bg-[#18202B] text-white text-xs font-medium shadow-lg"
+        >
+          {callNotice}
+        </div>
       )}
 
       {/* Group Conference Video Meeting Modal */}
