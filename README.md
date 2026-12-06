@@ -62,3 +62,22 @@ tín hiệu (signaling) WebRTC và giao diện React (Vite) trong cùng một ti
 └── docs/                     # Tài liệu kỹ thuật
 ```
 
+## Chạy trên máy cá nhân
+
+**Yêu cầu:** Node.js 22+ (hoặc Bun) và trình duyệt hỗ trợ WebRTC.
+
+```bash
+# 1. Cài dependencies
+npm install
+
+# 2. (Tuỳ chọn) tạo file môi trường
+cp .env.example .env.local
+
+# 3. Chạy server phát triển (API + Socket.IO + Vite)
+npm run dev
+```
+
+Mở http://localhost:3000. Để thử gọi thoại/video giữa hai người, mở hai cửa sổ trình duyệt
+(một cửa sổ ẩn danh) và đăng nhập bằng hai tài khoản khác nhau — trình duyệt cần cấp quyền
+camera/micro.
+
