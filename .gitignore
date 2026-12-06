@@ -6,3 +6,13 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Tệp người dùng tải lên khi chạy server
+uploads/
+
+# Cấu hình editor/IDE cục bộ
+.vscode/
+.idea/
+
+# Cache của TypeScript
+*.tsbuildinfo
