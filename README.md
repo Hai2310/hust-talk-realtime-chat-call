@@ -95,3 +95,20 @@ Server nạp sẵn 5 người dùng mẫu (đăng nhập bằng email, hoặc d�
 
 Đăng ký mới yêu cầu **họ tên** và **MSSV/ID**; người dùng mới được tự động thêm vào các nhóm mặc định.
 
+## Scripts & biến môi trường
+
+| Script | Mô tả |
+| --- | --- |
+| `npm run dev` | Chạy `server.ts` bằng `tsx`, Vite chạy ở middleware mode |
+| `npm run build` | Build giao diện vào thư mục `dist/` |
+| `npm start` | Chạy server ở chế độ production (phục vụ `dist/`) |
+| `npm run preview` | Xem trước bản build bằng Vite |
+| `npm run lint` | Kiểm tra kiểu bằng `tsc --noEmit` |
+| `npm run clean` | Xóa `dist/` và `server.js` |
+
+| Biến | Mặc định | Mô tả |
+| --- | --- | --- |
+| `PORT` | `3000` | Cổng HTTP của server |
+| `NODE_ENV` | — | `production` để phục vụ `dist/` thay vì Vite dev middleware |
+| `DISABLE_HMR` | — | `true` để tắt HMR và file watching của Vite |
+
