@@ -417,6 +417,11 @@ const socketToUser = new Map<string, string>();
 // REST API Routes
 // ==========================================
 
+// Health check for uptime monitors and deploy platforms
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({ status: 'ok', uptime: process.uptime(), timestamp: new Date().toISOString() });
+});
+
 // Current authenticated user
 app.get('/api/auth/me', (req: Request, res: Response) => {
   const user = users.find((u) => u.id === getRequestUserId(req)) || users[0];
