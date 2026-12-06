@@ -81,3 +81,17 @@ Mở http://localhost:3000. Để thử gọi thoại/video giữa hai người,
 (một cửa sổ ẩn danh) và đăng nhập bằng hai tài khoản khác nhau — trình duyệt cần cấp quyền
 camera/micro.
 
+## Tài khoản demo
+
+Server nạp sẵn 5 người dùng mẫu (đăng nhập bằng email, hoặc dùng bộ chuyển user demo trong giao diện):
+
+| ID | Tên | Email | Vai trò |
+| --- | --- | --- | --- |
+| `user-1` | Minh Hải | minhhaiit1k68@gmail.com | Sinh viên (mặc định) |
+| `user-2` | Thu Trang | trang.nt221456@sis.hust.edu.vn | Sinh viên |
+| `user-3` | Đức Anh | anh.nd233112@sis.hust.edu.vn | Sinh viên |
+| `user-4` | Lê Hoàng | hoang.lv214980@sis.hust.edu.vn | Sinh viên |
+| `user-5` | PGS. TS. Nguyễn Văn Dũng | dung.nv@hust.edu.vn | Giảng viên |
+
+Đăng ký mới yêu cầu **họ tên** và **MSSV/ID**; người dùng mới được tự động thêm vào các nhóm mặc định.
+
