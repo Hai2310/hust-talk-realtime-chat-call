@@ -12,6 +12,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
+// Do not advertise the framework in response headers
+app.disable('x-powered-by');
+
 // Initialize Socket.io with CORS allowing dev preview
 const io = new SocketIOServer(server, {
   cors: {
