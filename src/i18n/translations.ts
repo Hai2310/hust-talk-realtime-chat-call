@@ -101,6 +101,9 @@ export const vi = {
   stopShareScreen: 'Dừng chia sẻ',
   fullScreen: 'Toàn màn hình',
   endCall: 'Kết thúc cuộc gọi',
+  callDeclined: 'Cuộc gọi đã bị từ chối',
+  callNoAnswer: 'Không có người trả lời',
+  callUnavailable: 'Người nhận hiện không trực tuyến',
   noCameraOrMic: 'Không tìm thấy thiết bị hoặc chưa cấp quyền Micro / Camera.',
   grantPermissionHint: 'Vui lòng nhấn cho phép quyền truy cập Micro và Camera trên trình duyệt.',
 
@@ -292,6 +295,9 @@ export const en: typeof vi = {
   stopShareScreen: 'Stop Sharing',
   fullScreen: 'Fullscreen',
   endCall: 'End Call',
+  callDeclined: 'Call declined',
+  callNoAnswer: 'No answer',
+  callUnavailable: 'The recipient is offline',
   noCameraOrMic: 'No camera or microphone found, or permissions denied.',
   grantPermissionHint: 'Please allow camera and microphone access in your browser.',
 
