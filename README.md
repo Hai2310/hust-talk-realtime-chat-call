@@ -8,3 +8,17 @@ tín hiệu (signaling) WebRTC và giao diện React (Vite) trong cùng một ti
 
 > Ứng dụng khởi tạo từ Google AI Studio: https://ai.studio/apps/41f91cc7-d640-44c2-8147-4a32fde81af9
 
+## Tính năng
+
+- **Nhắn tin thời gian thực**: hội thoại 1-1 và nhóm, chỉ báo "đang nhập", trạng thái tin nhắn.
+- **Tương tác với tin nhắn**: trả lời (reply), thả cảm xúc (reaction), ghim, xóa tin nhắn.
+- **Đính kèm & tin nhắn thoại**: tải ảnh/video/tài liệu lên (tối đa 50MB), ghi âm và gửi voice message.
+- **Emoji, sticker & trạng thái nhanh** trong khung soạn tin.
+- **Gọi thoại / video 1-1** bằng WebRTC: bật/tắt mic, camera, chia sẻ màn hình, đo mức âm thanh.
+- **Phòng họp nhóm** cho các nhóm học tập (giao diện lưới người tham gia).
+- **Lịch sử cuộc gọi** và **danh bạ** (tìm và thêm liên hệ).
+- **Hiện diện (presence)**: online / away / busy / offline cập nhật theo thời gian thực.
+- **Hồ sơ & cài đặt**: chỉnh sửa tên, MSSV, khoa, tiểu sử, trạng thái.
+- **Đa ngôn ngữ**: Tiếng Việt và English, lưu lựa chọn trong `localStorage`.
+- **Âm thanh sự kiện**: chuông cuộc gọi và âm báo tin nhắn tạo bằng Web Audio API.
+
