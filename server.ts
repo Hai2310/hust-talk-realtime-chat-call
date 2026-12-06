@@ -392,6 +392,22 @@ const callRecords: CallRecord[] = [
 // Active user tracking
 let currentActiveUserId = 'user-1';
 
+// Emit an event to every open socket of the given users.
+function emitToUsers(userIds: string[], event: string, payload: unknown) {
+  userIds.forEach((id) => {
+    userSockets.get(id)?.forEach((sockId) => io.to(sockId).emit(event, payload));
+  });
+}
+
+// Resolve the acting user for a REST request. Each browser tab sends its own
+// `x-user-id` header so several tabs can chat as different users at once;
+// the global value is only a fallback for clients that do not send it.
+function getRequestUserId(req: Request): string {
+  const header = req.header('x-user-id');
+  if (header && users.some((u) => u.id === header)) return header;
+  return currentActiveUserId;
+}
+
 // Socket mapping: userId -> Set of socketIds
 const userSockets = new Map<string, Set<string>>();
 // Socket to userId mapping
@@ -402,8 +418,8 @@ const socketToUser = new Map<string, string>();
 // ==========================================
 
 // Current authenticated user
-app.get('/api/auth/me', (_req: Request, res: Response) => {
-  const user = users.find((u) => u.id === currentActiveUserId) || users[0];
+app.get('/api/auth/me', (req: Request, res: Response) => {
+  const user = users.find((u) => u.id === getRequestUserId(req)) || users[0];
   res.json({ success: true, user });
 });
 
@@ -531,7 +547,7 @@ app.get('/api/users', (_req: Request, res: Response) => {
 // Update profile
 app.put('/api/users/profile', (req: Request, res: Response) => {
   const { name, bio, statusMessage, status, faculty } = req.body;
-  const userIndex = users.findIndex((u) => u.id === currentActiveUserId);
+  const userIndex = users.findIndex((u) => u.id === getRequestUserId(req));
   if (userIndex !== -1) {
     users[userIndex] = {
       ...users[userIndex],
@@ -549,7 +565,7 @@ app.put('/api/users/profile', (req: Request, res: Response) => {
 
 // Get conversations for current user
 app.get('/api/conversations', (req: Request, res: Response) => {
-  const userId = (req.query.userId as string) || currentActiveUserId;
+  const userId = (req.query.userId as string) || getRequestUserId(req);
   const userConvs = conversations.filter((c) => c.members.some((m) => m.userId === userId));
 
   // Attach last message and dynamic name for direct chats
@@ -588,7 +604,7 @@ app.get('/api/conversations', (req: Request, res: Response) => {
 // Create new direct conversation or get existing
 app.post('/api/conversations/direct', (req: Request, res: Response) => {
   const { targetUserId } = req.body;
-  const myUserId = currentActiveUserId;
+  const myUserId = getRequestUserId(req);
 
   if (!targetUserId || targetUserId === myUserId) {
     return res.status(400).json({ error: 'Invalid target user' });
@@ -622,14 +638,14 @@ app.post('/api/conversations/direct', (req: Request, res: Response) => {
   };
 
   conversations.unshift(newConv);
-  io.emit('conversation:new', newConv);
+  emitToUsers(newConv.members.map((m) => m.userId), 'conversation:new', { conversationId: newConv.id });
   res.json({ success: true, conversation: newConv });
 });
 
 // Create group conversation
 app.post('/api/conversations/group', (req: Request, res: Response) => {
   const { name, description, memberIds } = req.body;
-  const myUserId = currentActiveUserId;
+  const myUserId = getRequestUserId(req);
 
   const allMemberIds = Array.from(new Set([myUserId, ...(memberIds || [])]));
 
@@ -665,7 +681,7 @@ app.post('/api/conversations/group', (req: Request, res: Response) => {
   };
   messages.push(welcomeMsg);
 
-  io.emit('conversation:new', newGroup);
+  emitToUsers(newGroup.members.map((m) => m.userId), 'conversation:new', { conversationId: newGroup.id });
   res.json({ success: true, conversation: newGroup });
 });
 
@@ -680,7 +696,7 @@ app.get('/api/conversations/:id/messages', (req: Request, res: Response) => {
 app.post('/api/conversations/:id/messages', (req: Request, res: Response) => {
   const { id } = req.params;
   const { content, type, attachments, replyTo } = req.body;
-  const sender = users.find((u) => u.id === currentActiveUserId) || users[0];
+  const sender = users.find((u) => u.id === getRequestUserId(req)) || users[0];
 
   const newMsg: Message = {
     id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -706,7 +722,13 @@ app.post('/api/conversations/:id/messages', (req: Request, res: Response) => {
 
   // Broadcast to all participants via Socket.io
   io.to(id).emit('message:new', newMsg);
-  io.emit('conversation:updated', { conversationId: id, lastMessage: newMsg });
+  if (conv) {
+    emitToUsers(
+      conv.members.map((m) => m.userId),
+      'conversation:updated',
+      { conversationId: id, lastMessage: newMsg }
+    );
+  }
 
   res.json({ success: true, message: newMsg });
 });
@@ -715,7 +737,7 @@ app.post('/api/conversations/:id/messages', (req: Request, res: Response) => {
 app.post('/api/messages/:id/reaction', (req: Request, res: Response) => {
   const { id } = req.params;
   const { emoji } = req.body;
-  const user = users.find((u) => u.id === currentActiveUserId) || users[0];
+  const user = users.find((u) => u.id === getRequestUserId(req)) || users[0];
 
   const msg = messages.find((m) => m.id === id);
   if (!msg) return res.status(404).json({ error: 'Message not found' });
@@ -818,6 +840,23 @@ io.on('connection', (socket) => {
   // Associate socket with user
   socket.on('auth:join', ({ userId }) => {
     if (!userId) return;
+
+    // A tab may switch accounts: detach this socket from its previous user first
+    const previousUserId = socketToUser.get(socket.id);
+    if (previousUserId && previousUserId !== userId) {
+      const previousSockets = userSockets.get(previousUserId);
+      previousSockets?.delete(socket.id);
+      if (previousSockets && previousSockets.size === 0) {
+        userSockets.delete(previousUserId);
+        const previousUser = users.find((u) => u.id === previousUserId);
+        if (previousUser) {
+          previousUser.status = 'offline';
+          previousUser.lastSeen = new Date().toISOString();
+        }
+        io.emit('presence:update', { userId: previousUserId, status: 'offline' });
+      }
+    }
+
     socketToUser.set(socket.id, userId);
 
     if (!userSockets.has(userId)) {
@@ -911,7 +950,7 @@ io.on('connection', (socket) => {
       callerId: callerUserId,
       receiverId: targetUserId,
       type: callType || 'audio',
-      status: 'completed',
+      status: duration > 0 ? 'completed' : 'missed',
       duration: duration || 0,
       createdAt: new Date().toISOString(),
     });
