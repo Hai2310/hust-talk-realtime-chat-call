@@ -22,3 +22,14 @@ tín hiệu (signaling) WebRTC và giao diện React (Vite) trong cùng một ti
 - **Đa ngôn ngữ**: Tiếng Việt và English, lưu lựa chọn trong `localStorage`.
 - **Âm thanh sự kiện**: chuông cuộc gọi và âm báo tin nhắn tạo bằng Web Audio API.
 
+## Công nghệ sử dụng
+
+| Lớp | Công nghệ |
+| --- | --- |
+| Giao diện | React 19, TypeScript, Tailwind CSS 4, `lucide-react`, `motion` |
+| Build/dev | Vite 8 (chạy ở middleware mode bên trong Express) |
+| Server | Node.js, Express 4, `multer` (upload), `tsx` |
+| Realtime | Socket.IO 4 (tin nhắn, presence, signaling) |
+| Gọi thoại/video | WebRTC (`RTCPeerConnection`) với STUN của Google |
+| Lưu trữ | Bộ nhớ trong tiến trình (dữ liệu mẫu HUST) + thư mục `uploads/` |
+
