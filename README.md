@@ -33,3 +33,32 @@ tín hiệu (signaling) WebRTC và giao diện React (Vite) trong cùng một ti
 | Gọi thoại/video | WebRTC (`RTCPeerConnection`) với STUN của Google |
 | Lưu trữ | Bộ nhớ trong tiến trình (dữ liệu mẫu HUST) + thư mục `uploads/` |
 
+## Cấu trúc thư mục
+
+```text
+.
+├── server.ts                 # Express + Socket.IO + REST API + Vite middleware
+├── index.html                # Trang HTML gốc (font Be Vietnam Pro, meta SEO)
+├── vite.config.ts            # Vite + React + Tailwind
+├── src/
+│   ├── main.tsx              # Điểm vào React
+│   ├── App.tsx               # Shell ứng dụng, state toàn cục, socket listeners
+│   ├── index.css             # Tailwind + design tokens màu HUST
+│   ├── types/                # Kiểu dữ liệu dùng chung (User, Message, Conversation...)
+│   ├── i18n/                 # Từ điển vi/en và LanguageProvider
+│   ├── services/
+│   │   ├── api.ts            # Client REST (fetch)
+│   │   ├── socket.ts         # Socket.IO client singleton
+│   │   ├── webrtc.ts         # WebRTCManager (peer connection, media, screen share)
+│   │   └── soundEffects.ts   # Âm thanh bằng Web Audio API
+│   └── components/
+│       ├── auth/             # Đăng nhập / đăng ký
+│       ├── layout/           # Thanh điều hướng trái
+│       ├── chat/             # Sidebar, header, danh sách tin, composer, info panel
+│       ├── calls/            # Cuộc gọi đến/đang gọi, họp nhóm, lịch sử
+│       ├── contacts/         # Danh bạ
+│       ├── modals/           # Chat mới, nhóm mới, hồ sơ, cài đặt
+│       └── common/           # Logo HUST, chọn ngôn ngữ, chuyển user demo
+└── docs/                     # Tài liệu kỹ thuật
+```
+
