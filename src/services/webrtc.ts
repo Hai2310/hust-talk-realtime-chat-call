@@ -361,6 +361,28 @@ export class WebRTCManager {
     }
   }
 
+  /** Current round-trip time (ms) of the selected ICE candidate pair, if known. */
+  async getRoundTripTimeMs(): Promise<number | null> {
+    if (!this.peerConnection) return null;
+    try {
+      const stats = await this.peerConnection.getStats();
+      let rtt: number | null = null;
+      stats.forEach((report) => {
+        if (
+          report.type === 'candidate-pair' &&
+          report.state === 'succeeded' &&
+          (report.nominated || report.selected) &&
+          typeof report.currentRoundTripTime === 'number'
+        ) {
+          rtt = Math.round(report.currentRoundTripTime * 1000);
+        }
+      });
+      return rtt;
+    } catch {
+      return null;
+    }
+  }
+
   toggleAudio(enabled?: boolean): boolean {
     if (!this.localStream) return false;
     const audioTrack = this.localStream.getAudioTracks()[0];
