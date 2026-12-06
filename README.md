@@ -1,20 +1,10 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# HustMess — Hust Talk Realtime Chat & Call
 
-# Run and deploy your AI Studio app
+Nền tảng giao tiếp thời gian thực dành cho sinh viên Đại học Bách khoa Hà Nội (HUST):
+nhắn tin, chia sẻ tệp, tin nhắn thoại, gọi thoại/video 1-1 bằng WebRTC và phòng họp nhóm.
 
-This contains everything you need to run your app locally.
+Ứng dụng là một dự án full-stack TypeScript: một server Express + Socket.IO phục vụ cả REST API,
+tín hiệu (signaling) WebRTC và giao diện React (Vite) trong cùng một tiến trình.
 
-View your app in AI Studio: https://ai.studio/apps/41f91cc7-d640-44c2-8147-4a32fde81af9
+> Ứng dụng khởi tạo từ Google AI Studio: https://ai.studio/apps/41f91cc7-d640-44c2-8147-4a32fde81af9
 
-## Run Locally
-
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
