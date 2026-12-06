@@ -126,3 +126,8 @@ Lưu ý khi triển khai:
 - Gọi video qua mạng khác NAT nghiêm ngặt cần thêm TURN server (hiện chỉ cấu hình STUN).
 - Trình duyệt chỉ cho phép camera/micro trên `localhost` hoặc HTTPS.
 
+
+## Tài liệu chi tiết
+
+Xem thư mục [`docs/`](docs/README.md): kiến trúc, mô hình dữ liệu, REST API, sự kiện Socket.IO,
+luồng WebRTC, i18n, hướng dẫn phát triển và xử lý sự cố.
