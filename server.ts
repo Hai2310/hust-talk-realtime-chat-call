@@ -771,7 +771,81 @@ app.post('/api/conversations/group', requireAuth, (req: Request, res: Response) 
   }
   return res.json({ success: true, conversation: newGroup });
 });
+function requireGroupOwner(req: Request, res: Response, next: NextFunction){
+  const group = conversations.find((room) => room.id === req.params.id && room.type === 'group');
+  if(!group){
+    return res.status(404).json({ error: 'Không tìm thấy nhóm'});
+  }
+  const currentUser: User = res.locals.user;
+  const isOwner = group.members.some((member) => member.userId === currentUser.id && member.role === 'owner');
+  if(!isOwner){
+    return res.status(403).json({ error: 'Chỉ chủ nhóm có quyền quản lý thành viên' });
+  }
+  res.locals.group = group;
+  next()
+}
+// hàm dùng chung cho cả thêm và xoá, ghi snapshot trước khi cập nhật bộ nhớ
+function saveGroupMembers(group: Conversation, members: ConversationMember[]){
+  const updatedGroup: Conversation = {...group, members, updatedAt: new Date().toISOString(),};
+  const nextConversations = conversations.map((room) => room.id === group.id ? updatedGroup : room);
+  saveSnapshot({ users, conversations: nextConversations, messages, passwordHashes});
+  conversations = nextConversations;
+  return updatedGroup;
+}
+app.post('/api/conversations/:id/members', requireAuth, requireGroupOwner, (req: Request, res: Response) => {
+  const { userId } = req.body ?? {};
+  if(typeof userId !== 'string' || !userId.trim()){
+    return res.status(400).json({ error: 'ID người dùng không hợp lệ' });
+  }
+  const targetUser = users.find((user) => user.id === userId.trim());
+  if(!targetUser){
+    return res.status(404).json({ error: 'Người dùng không tồn tại' });
+  }
+  const group: Conversation = res.locals.group;
+  if(group.members.some((member) => member.userId === targetUser.id)){
+    return res.json({ success: true, conversation: group });
+  }
+  let updatedGroup: Conversation;
+  try {
+    updatedGroup = saveGroupMembers(group, [...group.members, { userId: targetUser.id, role: 'member', joinedAt: new Date().toISOString() },]);
+  } catch(error){
+    console.error('Không lưu được thành viên mới', error);
+    return res.status(500).json({ error: "Không lưu được thay đổi của nhóm" });
+  }
+  const socketIds = userSockets.get(targetUser.id);
+  if(socketIds?.size){
+    io.to([...socketIds]).emit('conversation:new', updatedGroup);
+  }
+  return res.json({ success: true, conversation: updatedGroup });
+});
 
+app.delete('/api/conversations/:id/members/:memberId', requireAuth, requireGroupOwner, (req: Request, res: Response) => {
+  const group: Conversation = res.locals.group;
+  const { memberId } = req.params;
+  const memberToRemove = group.members.find((member) => member.userId === memberId);
+  if(!memberToRemove){
+    return res.status(404).json({ error: 'Người này không có trong nhóm' });
+  }
+  if(memberToRemove.role === 'owner'){
+    return res.status(400).json({ error: 'Không thể xoá chủ nhóm' });
+  }
+  let updatedGroup : Conversation;
+  try {
+    const remainingMembers = group.members.filter((member) => member.userId !== memberId);
+    updatedGroup = saveGroupMembers(group, remainingMembers);
+  }catch(error){
+    console.error('Không lưu được thay đổi sau khi xoá thành viên', error);
+    return res.status(500).json({ error: 'Không lưu được thay đổi của nhóm' });
+  }
+  const socketIds = userSockets.get(memberId);
+  if(socketIds?.size){
+    const connections = io.in([...socketIds]);
+    // đưa các tab đang mở của group.id ra khỏi phòng để ngừng nhận tin mới
+    connections.socketsLeave(group.id);
+    connections.emit('conversation:removed', {conversationId: group.id});
+  }
+  return res.json({success: true, conversation: updatedGroup});
+});
 // Get messages of a conversation
 app.get('/api/conversations/:id/messages', requireAuth, (req: Request, res: Response) => {
   const { id } = req.params;
