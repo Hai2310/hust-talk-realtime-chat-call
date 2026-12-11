@@ -6,5 +6,17 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Tệp người dùng tải lên khi chạy server
+uploads/
+
+# Cấu hình editor/IDE cục bộ
+.vscode/
+.idea/
+
+# Cache của TypeScript
+*.tsbuildinfo
+
+# Bản lưu dữ liệu cục bộ
 /data/chat-snapshot.json
 /data/chat-snapshot.json.tmp

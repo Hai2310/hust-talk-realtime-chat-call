@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import multer from 'multer';
 import 'dotenv/config';
 import { Buffer } from 'node:buffer';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { loadSnapshot, saveSnapshot } from './storage.ts';
@@ -17,12 +17,8 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-// Initialize Socket.io with CORS allowing dev preview
+// The browser, REST API and Socket.IO share one origin.
 const io = new SocketIOServer(server, {
-  cors: {
-    origin: '*',
-    methods: ['GET', 'POST'],
-  },
   pingInterval: 10000,
   pingTimeout: 5000,
 });
@@ -31,26 +27,48 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Ensure uploads folder exists
-const uploadsDir = path.resolve(__dirname, 'uploads');
+const uploadsDir = path.resolve(process.env.CHAT_UPLOAD_DIR?.trim() || path.join(__dirname, 'uploads'));
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
-app.use('/uploads', express.static(uploadsDir));
+app.use('/uploads', express.static(uploadsDir, {
+  setHeaders(res, filename) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    if (!inlineUploadExtensions.has(path.extname(filename))) res.setHeader('Content-Disposition', 'attachment');
+  },
+}));
 
 // Multer storage for uploaded files and audio voice notes
+const uploadExtensions: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'audio/webm': '.webm',
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'audio/wav': '.wav',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+};
+const inlineUploadExtensions = new Set(['.png', '.jpg', '.gif', '.webp', '.mp4', '.webm', '.mp3', '.m4a', '.ogg', '.wav']);
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     cb(null, uploadsDir);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '';
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    cb(null, `${uniqueSuffix}${ext}`);
+    cb(null, randomUUID() + uploadExtensions[file.mimetype]);
   },
 });
 const upload = multer({
   storage,
-  limits: { fileSize: 50 * 1024 * 1024 }, // 50MB
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => cb(null, Object.hasOwn(uploadExtensions, file.mimetype)),
 });
 
 // ==========================================
@@ -371,7 +389,7 @@ let messages: Message[] = [
 ];
 
 // Call History
-const callRecords: CallRecord[] = [
+let callRecords: CallRecord[] = [
   {
     id: 'call-1',
     conversationId: 'conv-direct-1',
@@ -394,17 +412,32 @@ const callRecords: CallRecord[] = [
   },
 ];
 
-// Active user tracking
-let currentActiveUserId = 'user-1';
 let passwordHashes: Record<string, string> = {};
-// Socket mapping: userId -> Set of socketIds
 const userSockets = new Map<string, Set<string>>();
-// Socket to userId mapping
-const socketToUser = new Map<string, string>();
+const attachmentsById = new Map<string, { ownerId: string; attachment: Attachment }>();
 
-// ==========================================
-// REST API Routes
-// ==========================================
+function emitToUsers(userIds: string[], event: string, payload: unknown) {
+  const sockets = userIds.flatMap((id) => [...(userSockets.get(id) ?? [])]);
+  if (sockets.length) io.to(sockets).emit(event, payload);
+}
+
+function isMember(conversation: Conversation | undefined, userId: string) {
+  return conversation?.members.some((member) => member.userId === userId) ?? false;
+}
+
+function saveState(state: Partial<{
+  users: User[];
+  conversations: Conversation[];
+  messages: Message[];
+  passwordHashes: Record<string, string>;
+  callRecords: CallRecord[];
+}>) {
+  saveSnapshot({ users, conversations, messages, passwordHashes, callRecords, ...state });
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', uptime: process.uptime() });
+});
 
 // Current authenticated user
 function requireAuth(req: Request, res: Response, next: NextFunction){
@@ -436,67 +469,21 @@ function requireAuth(req: Request, res: Response, next: NextFunction){
     return res.status(401).json({ error: 'Token không hợp lệ hoặc đã hết hạn' });
   }
 }
+app.get('/api/rtc-config', requireAuth, (_req, res) => {
+  const iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+  const turnUrls = process.env.TURN_URLS?.split(',').map((url) => url.trim())
+    .filter((url) => /^turns?:[^\s]+$/i.test(url)) ?? [];
+  const secret = process.env.TURN_SHARED_SECRET;
+  if (turnUrls.length && secret) {
+    const username = Math.floor(Date.now() / 1000 + 3600) + ':' + res.locals.user.id;
+    iceServers.push({ urls: turnUrls, username, credential: createHmac('sha1', secret).update(username).digest('base64') });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ iceServers });
+});
+
 app.get('/api/auth/me', requireAuth, (_req: Request, res: Response) => {
   return res.json({ success: true, user: res.locals.user });
-});
-
-// Real Google Authentication
-app.post('/api/auth/google', (req: Request, res: Response) => {
-  const { email, name, avatar } = req.body;
-  if (!email) {
-    return res.status(400).json({ error: 'Email is required' });
-  }
-
-  const cleanEmail = String(email).toLowerCase().trim();
-  let user = users.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (user) {
-    if (name) user.name = name;
-    if (avatar) user.avatar = avatar;
-    user.status = 'online';
-  } else {
-    // Register real user from Google profile
-    const googleId = cleanEmail.split('@')[0] || `google-${Date.now()}`;
-    user = {
-      id: googleId,
-      name: name || cleanEmail.split('@')[0],
-      email: cleanEmail,
-      avatar:
-        avatar ||
-        `https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80`,
-      mssv: cleanEmail.includes('hust') || cleanEmail.includes('sis') ? '20235678' : googleId,
-      faculty: 'Đại học Bách khoa Hà Nội',
-      bio: `Tài khoản Google API đã xác thực (ID: ${googleId})`,
-      status: 'online',
-      role: 'student',
-    };
-    users.push(user);
-
-    // Add user to existing group chats so they can immediately participate
-    conversations.forEach((conv) => {
-      if (conv.type === 'group' && !conv.members.some((m) => m.userId === user!.id)) {
-        conv.members.push({
-          userId: user!.id,
-          role: 'member',
-          joinedAt: new Date().toISOString(),
-        });
-      }
-    });
-  }
-
-  currentActiveUserId = user.id;
-  res.json({ success: true, user, token: `google-jwt-${user.id}` });
-});
-
-// Demo switch user (to effortlessly test 2 users in real time)
-app.post('/api/auth/switch-demo', (req: Request, res: Response) => {
-  const { userId } = req.body;
-  const found = users.find((u) => u.id === userId);
-  if (found) {
-    currentActiveUserId = found.id;
-    return res.json({ success: true, user: found });
-  }
-  return res.status(404).json({ error: 'User not found' });
 });
 
 // Login
@@ -566,7 +553,7 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
     const nextUsers = [...users, user];
     const nextHashes = { ...passwordHashes, [user.id]: hash };
 
-    saveSnapshot({
+    saveState({
       users: nextUsers,
       conversations,
       messages,
@@ -575,6 +562,7 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
 
     users = nextUsers;
     passwordHashes = nextHashes;
+    emitToUsers([...userSockets.keys()], 'user:registered', user);
 
     return res.status(201).json({ success: true, user });
   } catch (error) {
@@ -584,7 +572,7 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
 });
 
 // Get all users
-app.get('/api/users', (_req: Request, res: Response) => {
+app.get('/api/users', requireAuth, (_req: Request, res: Response) => {
   res.json({ success: true, users });
 });
 
@@ -602,11 +590,11 @@ app.put('/api/users/profile', requireAuth, (req: Request, res: Response) => {
       status: status ?? users[userIndex].status,
       faculty: faculty ?? users[userIndex].faculty,
     }
-    const nextUsers = users.map((user, index) => 
+    const nextUsers = users.map((user, index) =>
       index === userIndex ? updatedUser : user
     );
     try {
-      saveSnapshot({ users: nextUsers, conversations, messages, passwordHashes });
+      saveState({ users: nextUsers, conversations, messages, passwordHashes });
     } catch(error){
       console.error('Không lưu được snapshot', error);
       return res.status(500).json({ error: 'Không lưu được hồ sơ'});
@@ -664,8 +652,7 @@ app.post('/api/conversations/direct', requireAuth, (req: Request, res: Response)
   if (!targetUserId || targetUserId === myUserId) {
     return res.status(400).json({ error: 'Invalid target user' });
   }
-  // Check if direct conversation already 
-  // exists
+  // Reuse the existing direct conversation for this pair.
   const existing = conversations.find(
     (c) =>
       c.type === 'direct' &&
@@ -679,13 +666,13 @@ app.post('/api/conversations/direct', requireAuth, (req: Request, res: Response)
 
   const targetUser = users.find((u) => u.id === targetUserId);
   if(!targetUser){
-    res.status(404).json({ error: 'Người dùng không tồn tại' });
+    return res.status(404).json({ error: 'Người dùng không tồn tại' });
   }
   const newConv: Conversation = {
-    id: `conv-direct-${Date.now()}`,
+    id: `conv-direct-${randomUUID()}`,
     type: 'direct',
-    name: targetUser?.name || 'Trò chuyện',
-    avatar: targetUser?.avatar,
+    name: targetUser.name,
+    avatar: targetUser.avatar,
     createdBy: myUserId,
     members: [
       { userId: myUserId, role: 'member', joinedAt: new Date().toISOString() },
@@ -695,8 +682,16 @@ app.post('/api/conversations/direct', requireAuth, (req: Request, res: Response)
     updatedAt: new Date().toISOString(),
   };
 
-  conversations.unshift(newConv);
-  res.json({ success: true, conversation: newConv });
+  const nextConversations = [newConv, ...conversations];
+  try {
+    saveState({ conversations: nextConversations });
+  } catch (error) {
+    console.error('Không lưu được phòng chat', error);
+    return res.status(500).json({ error: 'Không lưu được phòng chat' });
+  }
+  conversations = nextConversations;
+  emitToUsers(newConv.members.map((member) => member.userId), 'conversation:new', newConv);
+  return res.json({ success: true, conversation: newConv });
 });
 
 // Create group conversation
@@ -721,7 +716,7 @@ app.post('/api/conversations/group', requireAuth, (req: Request, res: Response) 
     return res.status(404).json({ error: 'Trong danh sách có thành viên không tồn tại' });
   }
   const newGroup: Conversation = {
-    id: `conv-group-${Date.now()}`,
+    id: `conv-group-${randomUUID()}`,
     type: 'group',
     name: name.trim(),
     description: description || 'Nhóm thảo luận học tập & nghiên cứu',
@@ -751,7 +746,7 @@ app.post('/api/conversations/group', requireAuth, (req: Request, res: Response) 
   const nextConversations = [newGroup, ...conversations];
   const nextMessages = [...messages, welcomeMsg];
   try{
-    saveSnapshot({
+    saveState({
       users,
       conversations: nextConversations,
       messages: nextMessages,
@@ -788,7 +783,7 @@ function requireGroupOwner(req: Request, res: Response, next: NextFunction){
 function saveGroupMembers(group: Conversation, members: ConversationMember[]){
   const updatedGroup: Conversation = {...group, members, updatedAt: new Date().toISOString(),};
   const nextConversations = conversations.map((room) => room.id === group.id ? updatedGroup : room);
-  saveSnapshot({ users, conversations: nextConversations, messages, passwordHashes});
+  saveState({ conversations: nextConversations });
   conversations = nextConversations;
   return updatedGroup;
 }
@@ -816,6 +811,7 @@ app.post('/api/conversations/:id/members', requireAuth, requireGroupOwner, (req:
   if(socketIds?.size){
     io.to([...socketIds]).emit('conversation:new', updatedGroup);
   }
+  emitToUsers(updatedGroup.members.map((member) => member.userId), 'conversation:changed', { conversationId: group.id });
   return res.json({ success: true, conversation: updatedGroup });
 });
 
@@ -841,9 +837,10 @@ app.delete('/api/conversations/:id/members/:memberId', requireAuth, requireGroup
   if(socketIds?.size){
     const connections = io.in([...socketIds]);
     // đưa các tab đang mở của group.id ra khỏi phòng để ngừng nhận tin mới
-    connections.socketsLeave(group.id);
+    connections.socketsLeave([group.id, 'room:' + group.id]);
     connections.emit('conversation:removed', {conversationId: group.id});
   }
+  emitToUsers(updatedGroup.members.map((member) => member.userId), 'conversation:changed', { conversationId: group.id });
   return res.json({success: true, conversation: updatedGroup});
 });
 // Get messages of a conversation
@@ -889,7 +886,7 @@ app.get('/api/conversations/:id/messages', requireAuth, (req: Request, res: Resp
 // Send message
 app.post('/api/conversations/:id/messages', requireAuth, (req: Request, res: Response) => {
   const { id } = req.params;
-  const { content, type, attachments, replyTo } = req.body ?? {};
+  const { content, type, attachments: inputAttachments, replyTo } = req.body ?? {};
   const sender: User = res.locals.user;
   // tìm id phòng
   const conversation = conversations.find((c) => c.id === id);
@@ -912,6 +909,16 @@ app.post('/api/conversations/:id/messages', requireAuth, (req: Request, res: Res
     return res.status(400).json({ error: 'Tin nhắn không được để trống' });
   }
 
+  const attachments = Array.isArray(inputAttachments) && inputAttachments.length <= 5
+    ? inputAttachments.map((item) => attachmentsById.get(item?.id))
+    : [];
+  if (messageType !== 'text' && (!attachments.length || attachments.some((item) =>
+    !item || item.ownerId !== sender.id || (messageType !== 'file' && item.attachment.type !== messageType)
+  ))) {
+    return res.status(400).json({ error: 'Tệp đính kèm không hợp lệ' });
+  }
+
+  const replyMessage = messages.find((message) => message.id === replyTo?.id && message.conversationId === id);
   const newMsg: Message = {
     id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     conversationId: id,
@@ -920,15 +927,15 @@ app.post('/api/conversations/:id/messages', requireAuth, (req: Request, res: Res
     senderAvatar: sender.avatar,
     content: text,
     type: messageType,
-    attachments,
-    replyTo,
+    attachments: messageType === 'text' ? undefined : attachments.map((item) => item!.attachment),
+    replyTo: replyMessage && { id: replyMessage.id, senderName: replyMessage.senderName, content: replyMessage.content },
     createdAt: new Date().toISOString(),
     status: 'sent',
   };
   const nextMessages = [...messages, newMsg];
   const nextConversations = conversations.map((room) => room.id === id ? {...room, updatedAt: newMsg.createdAt} : room);
   try{
-    saveSnapshot({users, conversations: nextConversations, messages: nextMessages, passwordHashes});
+    saveState({users, conversations: nextConversations, messages: nextMessages, passwordHashes});
   }catch(error){
     console.error('Không lưu được tin nhắn', error);
     return res.status(500).json({ error: 'Không lưu được tin nhắn' });
@@ -936,7 +943,7 @@ app.post('/api/conversations/:id/messages', requireAuth, (req: Request, res: Res
   messages = nextMessages;
   conversations = nextConversations;
   io.to(id).emit('message:new', newMsg);
-  io.to(id).emit('conversation:updated', {
+  emitToUsers(conversation.members.map((member) => member.userId), 'conversation:updated', {
     conversationId: id,
     lastMessage: newMsg,
   });
@@ -944,64 +951,74 @@ app.post('/api/conversations/:id/messages', requireAuth, (req: Request, res: Res
   return res.json({ success: true, message: newMsg });
 });
 
-// Add reaction
-app.post('/api/messages/:id/reaction', (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { emoji } = req.body;
-  const user = users.find((u) => u.id === currentActiveUserId) || users[0];
+function requireMessageMember(req: Request, res: Response, next: NextFunction) {
+  const message = messages.find((item) => item.id === req.params.id);
+  if (!message) return res.status(404).json({ error: 'Không tìm thấy tin nhắn' });
+  const conversation = conversations.find((room) => room.id === message.conversationId);
+  if (!isMember(conversation, res.locals.user.id)) {
+    return res.status(403).json({ error: 'Bạn không phải thành viên của phòng chat' });
+  }
+  res.locals.message = message;
+  next();
+}
 
-  const msg = messages.find((m) => m.id === id);
-  if (!msg) return res.status(404).json({ error: 'Message not found' });
+function commitMessages(nextMessages: Message[], res: Response) {
+  try {
+    saveState({ messages: nextMessages });
+    messages = nextMessages;
+    return true;
+  } catch (error) {
+    console.error('Không lưu được thay đổi tin nhắn', error);
+    res.status(500).json({ error: 'Không lưu được thay đổi tin nhắn' });
+    return false;
+  }
+}
 
-  if (!msg.reactions) msg.reactions = [];
-
-  const existingIdx = msg.reactions.findIndex((r) => r.userId === user.id && r.emoji === emoji);
-  if (existingIdx !== -1) {
-    msg.reactions.splice(existingIdx, 1);
-  } else {
-    msg.reactions.push({ emoji, userId: user.id, userName: user.name });
+app.post('/api/messages/:id/reaction', requireAuth, requireMessageMember, (req, res) => {
+  const { emoji } = req.body ?? {};
+  if (typeof emoji !== 'string' || !emoji.trim() || emoji.length > 32) {
+    return res.status(400).json({ error: 'Cảm xúc không hợp lệ' });
   }
 
-  io.to(msg.conversationId).emit('message:reaction_updated', {
-    messageId: msg.id,
-    reactions: msg.reactions,
-  });
+  const user: User = res.locals.user;
+  const message: Message = res.locals.message;
+  const current = message.reactions ?? [];
+  const matches = (reaction: Reaction) => reaction.userId === user.id && reaction.emoji === emoji;
+  const reactions = current.some(matches)
+    ? current.filter((reaction) => !matches(reaction))
+    : [...current, { emoji, userId: user.id, userName: user.name }];
+  if (!commitMessages(messages.map((item) => item.id === message.id ? { ...item, reactions } : item), res)) return;
 
-  res.json({ success: true, reactions: msg.reactions });
+  io.to(message.conversationId).emit('message:reaction_updated', { messageId: message.id, reactions });
+  return res.json({ success: true, reactions });
 });
 
-// Pin/unpin message
-app.post('/api/messages/:id/pin', (req: Request, res: Response) => {
-  const { id } = req.params;
-  const msg = messages.find((m) => m.id === id);
-  if (!msg) return res.status(404).json({ error: 'Message not found' });
+app.post('/api/messages/:id/pin', requireAuth, requireMessageMember, (_req, res) => {
+  const message: Message = res.locals.message;
+  const isPinned = !message.isPinned;
+  if (!commitMessages(messages.map((item) => item.id === message.id ? { ...item, isPinned } : item), res)) return;
 
-  msg.isPinned = !msg.isPinned;
-  io.to(msg.conversationId).emit('message:pin_updated', {
-    messageId: msg.id,
-    isPinned: msg.isPinned,
-  });
-
-  res.json({ success: true, isPinned: msg.isPinned });
+  io.to(message.conversationId).emit('message:pin_updated', { messageId: message.id, isPinned });
+  return res.json({ success: true, isPinned });
 });
 
-// Delete message
-app.delete('/api/messages/:id', (req: Request, res: Response) => {
-  const { id } = req.params;
-  const idx = messages.findIndex((m) => m.id === id);
-  if (idx !== -1) {
-    const convId = messages[idx].conversationId;
-    messages.splice(idx, 1);
-    io.to(convId).emit('message:deleted', { messageId: id });
-    return res.json({ success: true });
+app.delete('/api/messages/:id', requireAuth, requireMessageMember, (_req, res) => {
+  const message: Message = res.locals.message;
+  if (message.senderId !== res.locals.user.id) {
+    return res.status(403).json({ error: 'Chỉ người gửi có quyền xóa tin nhắn' });
   }
-  res.status(404).json({ error: 'Message not found' });
+  if (!commitMessages(messages.filter((item) => item.id !== message.id), res)) return;
+
+  io.to(message.conversationId).emit('message:deleted', { messageId: message.id });
+  const members = conversations.find((room) => room.id === message.conversationId)?.members ?? [];
+  emitToUsers(members.map((member) => member.userId), 'conversation:changed', { conversationId: message.conversationId });
+  return res.json({ success: true });
 });
 
 // Upload endpoint (images, audio notes, docs)
-app.post('/api/upload', upload.single('file'), (req: Request, res: Response) => {
+app.post('/api/upload', requireAuth, upload.single('file'), (req: Request, res: Response) => {
   if (!req.file) {
-    return res.status(400).json({ error: 'No file uploaded' });
+    return res.status(400).json({ error: 'Thiếu tệp hoặc định dạng tệp chưa được hỗ trợ' });
   }
 
   const url = `/uploads/${req.file.filename}`;
@@ -1014,7 +1031,7 @@ app.post('/api/upload', upload.single('file'), (req: Request, res: Response) => 
   else if (mime.includes('pdf') || mime.includes('word') || mime.includes('text')) type = 'document';
 
   const attachment: Attachment = {
-    id: `att-${Date.now()}`,
+    id: randomUUID(),
     name: req.file.originalname,
     url,
     size: req.file.size,
@@ -1022,12 +1039,14 @@ app.post('/api/upload', upload.single('file'), (req: Request, res: Response) => 
     mimeType: mime,
   };
 
+  attachmentsById.set(attachment.id, { ownerId: res.locals.user.id, attachment });
   res.json({ success: true, attachment });
 });
 
 // Call history
-app.get('/api/calls/history', (_req: Request, res: Response) => {
-  const enriched = callRecords.map((c) => {
+app.get('/api/calls/history', requireAuth, (_req: Request, res: Response) => {
+  const userId: string = res.locals.user.id;
+  const enriched = callRecords.filter((call) => call.callerId === userId || call.receiverId === userId).map((c) => {
     const caller = users.find((u) => u.id === c.callerId);
     const receiver = users.find((u) => u.id === c.receiverId);
     return { ...c, caller, receiver };
@@ -1036,7 +1055,7 @@ app.get('/api/calls/history', (_req: Request, res: Response) => {
 });
 
 // Add contact
-app.post('/api/contacts/add', (req: Request, res: Response) => {
+app.post('/api/contacts/add', requireAuth, (req: Request, res: Response) => {
   const { userId } = req.body;
   const user = users.find((u) => u.id === userId);
   if (!user) return res.status(404).json({ error: 'User not found' });
@@ -1046,8 +1065,42 @@ app.post('/api/contacts/add', (req: Request, res: Response) => {
 // ==========================================
 // Socket.IO Real-time & WebRTC Signaling
 // ==========================================
+type ActiveCall = Pick<CallRecord, 'id' | 'conversationId' | 'callerId' | 'type' | 'createdAt'> & {
+  receiverId: string;
+  callerSocketId: string;
+  receiverSocketId?: string;
+  acceptedAt?: number;
+  ringTimer?: NodeJS.Timeout;
+};
+
+const activeCalls = new Map<string, ActiveCall>();
+
+function finishCall(call: ActiveCall, status: CallRecord['status']) {
+  activeCalls.delete(call.id);
+  clearTimeout(call.ringTimer);
+  const record: CallRecord = {
+    id: call.id, conversationId: call.conversationId, callerId: call.callerId, receiverId: call.receiverId,
+    type: call.type, status, createdAt: call.createdAt,
+    duration: call.acceptedAt ? Math.floor((Date.now() - call.acceptedAt) / 1000) : 0,
+  };
+  const nextRecords = [record, ...callRecords];
+  try {
+    saveState({ callRecords: nextRecords });
+    callRecords = nextRecords;
+  } catch (error) {
+    console.error('Không lưu được lịch sử cuộc gọi', error);
+  }
+  if (status === 'rejected') {
+    io.to(call.callerSocketId).emit('call:rejected', { callId: call.id });
+    emitToUsers([call.receiverId], 'call:ended', { callId: call.id });
+  } else {
+    emitToUsers([call.callerId, call.receiverId], 'call:ended', { callId: call.id });
+  }
+  emitToUsers([call.callerId, call.receiverId], 'call:history-changed', { callId: call.id });
+}
+
 io.use((socket, next) => {
-  const token = socket.handshake.auth.token;
+  const token = socket.handshake.auth?.token;
   const secret = process.env.JWT_SECRET;
   if(typeof token !== 'string' || !token){
     return next(new Error('Cần đăng nhập'));
@@ -1072,7 +1125,6 @@ io.use((socket, next) => {
 })
 io.on('connection', (socket) => {
   const userId: string = socket.data.userId;
-  socketToUser.set(socket.id, userId);
   const sockets = userSockets.get(userId) ?? new Set<string>();
   sockets.add(socket.id);
   userSockets.set(userId, sockets);
@@ -1101,142 +1153,120 @@ io.on('connection', (socket) => {
     socket.leave(conversationId);
   });
 
-  // Typing indicators
-  socket.on('typing:start', ({ conversationId, userId, userName }) => {
-    socket.to(conversationId).emit('typing:started', { conversationId, userId, userName });
-  });
-
-  socket.on('typing:stop', ({ conversationId, userId }) => {
-    socket.to(conversationId).emit('typing:stopped', { conversationId, userId });
-  });
-
-  // ------------------------------------------
-  // WebRTC 1:1 Call Signaling
-  // ------------------------------------------
-
-  // User A initiates call to User B
-  socket.on('call:invite', ({ targetUserId, callType, conversationId, callId }) => {
-    const callerUserId = socketToUser.get(socket.id) || currentActiveUserId;
-    const caller = users.find((u) => u.id === callerUserId);
-
-    const targetSocketSet = userSockets.get(targetUserId);
-    if (targetSocketSet && targetSocketSet.size > 0) {
-      targetSocketSet.forEach((sockId) => {
-        io.to(sockId).emit('call:incoming', {
-          callId: callId || `call-${Date.now()}`,
-          caller,
-          callType: callType || 'video',
-          conversationId,
-        });
-      });
-    } else {
-      // Recipient is offline
-      socket.emit('call:failed', { reason: 'offline' });
-    }
-  });
-
-  // User B accepts the call
-  socket.on('call:accept', ({ callId, callerUserId }) => {
-    const calleeUserId = socketToUser.get(socket.id) || currentActiveUserId;
-    const callee = users.find((u) => u.id === calleeUserId);
-
-    const callerSockets = userSockets.get(callerUserId);
-    if (callerSockets) {
-      callerSockets.forEach((sockId) => {
-        io.to(sockId).emit('call:accepted', { callId, callee });
-      });
-    }
-  });
-
-  // User B rejects the call
-  socket.on('call:reject', ({ callId, callerUserId }) => {
-    const callerSockets = userSockets.get(callerUserId);
-    if (callerSockets) {
-      callerSockets.forEach((sockId) => {
-        io.to(sockId).emit('call:rejected', { callId });
-      });
-    }
-  });
-
-  // Either party ends the call
-  socket.on('call:end', ({ targetUserId, callId, duration, callType, conversationId }) => {
-    const callerUserId = socketToUser.get(socket.id) || currentActiveUserId;
-
-    // Save call record
-    callRecords.unshift({
-      id: callId || `call-${Date.now()}`,
-      conversationId: conversationId || 'conv-direct-1',
-      callerId: callerUserId,
-      receiverId: targetUserId,
-      type: callType || 'audio',
-      status: 'completed',
-      duration: duration || 0,
-      createdAt: new Date().toISOString(),
+  socket.on('typing:start', (data) => {
+    if (!data || !user || !socket.rooms.has(data.conversationId)) return;
+    socket.to(data.conversationId).emit('typing:started', {
+      conversationId: data.conversationId, userId, userName: user.name,
     });
+  });
 
-    const targetSockets = userSockets.get(targetUserId);
-    if (targetSockets) {
-      targetSockets.forEach((sockId) => {
-        io.to(sockId).emit('call:ended', { callId });
-      });
+  socket.on('typing:stop', (data) => {
+    if (!data || !socket.rooms.has(data.conversationId)) return;
+    socket.to(data.conversationId).emit('typing:stopped', { conversationId: data.conversationId, userId });
+  });
+
+  socket.on('call:invite', (data) => {
+    if (!data || !user) return;
+    const { targetUserId, callType, conversationId, callId } = data;
+    const room = conversations.find((item) => item.id === conversationId && item.type === 'direct');
+    if (typeof callId !== 'string' || callId.length > 100 || activeCalls.has(callId) ||
+      (callType !== 'audio' && callType !== 'video') || targetUserId === userId ||
+      !isMember(room, userId) || !isMember(room, targetUserId)) {
+      socket.emit('call:failed', { callId, reason: 'invalid' });
+      return;
+    }
+
+    const busy = [...activeCalls.values()].some((call) =>
+      [call.callerId, call.receiverId].some((id) => id === userId || id === targetUserId),
+    );
+    if (busy) {
+      socket.emit('call:failed', { callId, reason: 'busy' });
+      return;
+    }
+
+    const call: ActiveCall = {
+      id: callId, conversationId, callerId: userId, receiverId: targetUserId,
+      callerSocketId: socket.id, type: callType, createdAt: new Date().toISOString(),
+    };
+    activeCalls.set(call.id, call);
+    if (!userSockets.get(targetUserId)?.size) {
+      finishCall(call, 'missed');
+      socket.emit('call:failed', { callId, reason: 'offline' });
+      return;
+    }
+
+    call.ringTimer = setTimeout(() => finishCall(call, 'missed'), 45_000);
+    call.ringTimer.unref();
+    emitToUsers([targetUserId], 'call:incoming', { callId, caller: user, callType, conversationId });
+  });
+
+  socket.on('call:accept', (data) => {
+    const call = activeCalls.get(data?.callId);
+    if (!call || call.receiverId !== userId || call.receiverSocketId) return;
+    clearTimeout(call.ringTimer);
+    call.receiverSocketId = socket.id;
+    call.acceptedAt = Date.now();
+    io.to(call.callerSocketId).emit('call:accepted', { callId: call.id, callee: user });
+    for (const id of userSockets.get(userId) ?? []) {
+      if (id !== socket.id) io.to(id).emit('call:ended', { callId: call.id });
     }
   });
 
-  // WebRTC SDP Offer exchange
-  socket.on('webrtc:offer', ({ targetUserId, sdp }) => {
-    const senderUserId = socketToUser.get(socket.id) || currentActiveUserId;
-    const targetSockets = userSockets.get(targetUserId);
-    if (targetSockets) {
-      targetSockets.forEach((sockId) => {
-        io.to(sockId).emit('webrtc:offer', { sdp, fromUserId: senderUserId });
-      });
+  socket.on('call:reject', (data) => {
+    const call = activeCalls.get(data?.callId);
+    if (call && call.receiverId === userId && !call.receiverSocketId) finishCall(call, 'rejected');
+  });
+
+  socket.on('call:end', (data) => {
+    const call = activeCalls.get(data?.callId);
+    if (call && [call.callerSocketId, call.receiverSocketId].includes(socket.id)) {
+      finishCall(call, call.acceptedAt ? 'completed' : 'missed');
     }
   });
 
-  // WebRTC SDP Answer exchange
-  socket.on('webrtc:answer', ({ targetUserId, sdp }) => {
-    const senderUserId = socketToUser.get(socket.id) || currentActiveUserId;
-    const targetSockets = userSockets.get(targetUserId);
-    if (targetSockets) {
-      targetSockets.forEach((sockId) => {
-        io.to(sockId).emit('webrtc:answer', { sdp, fromUserId: senderUserId });
-      });
-    }
-  });
-
-  // WebRTC ICE Candidate exchange
-  socket.on('webrtc:ice-candidate', ({ targetUserId, candidate }) => {
-    const senderUserId = socketToUser.get(socket.id) || currentActiveUserId;
-    const targetSockets = userSockets.get(targetUserId);
-    if (targetSockets) {
-      targetSockets.forEach((sockId) => {
-        io.to(sockId).emit('webrtc:ice-candidate', { candidate, fromUserId: senderUserId });
-      });
-    }
-  });
+  for (const [event, field] of [
+    ['webrtc:offer', 'sdp'],
+    ['webrtc:answer', 'sdp'],
+    ['webrtc:ice-candidate', 'candidate'],
+  ] as const) {
+    socket.on(event, (data) => {
+      const call = activeCalls.get(data?.callId);
+      const peerId = call?.receiverSocketId && (
+        socket.id === call.callerSocketId ? call.receiverSocketId :
+        socket.id === call.receiverSocketId ? call.callerSocketId : undefined
+      );
+      if (!call || !peerId || !data[field]) return;
+      io.to(peerId).emit(event, { callId: call.id, fromUserId: userId, [field]: data[field] });
+    });
+  }
 
   // ------------------------------------------
   // Group Video Conference Room Signaling
   // ------------------------------------------
 
-  socket.on('group-room:join', ({ roomId, user }) => {
+  socket.on('group-room:join', ({ roomId } = {}) => {
+    const group = conversations.find((room) => room.id === roomId && room.type === 'group');
+    if (!isMember(group, userId)) return;
     socket.join(`room:${roomId}`);
     socket.to(`room:${roomId}`).emit('group-room:user-joined', { socketId: socket.id, user });
   });
 
-  socket.on('group-room:leave', ({ roomId }) => {
+  socket.on('group-room:leave', ({ roomId } = {}) => {
     socket.leave(`room:${roomId}`);
     socket.to(`room:${roomId}`).emit('group-room:user-left', { socketId: socket.id });
   });
 
-  socket.on('group-room:signal', ({ targetSocketId, signal }) => {
+  socket.on('group-room:signal', ({ targetSocketId, signal } = {}) => {
+    const target = io.sockets.sockets.get(targetSocketId);
+    if (!target || ![...socket.rooms].some((room) => room.startsWith('room:') && target.rooms.has(room))) return;
     io.to(targetSocketId).emit('group-room:signal', {
       senderSocketId: socket.id,
       signal,
     });
   });
 
-  socket.on('group-room:media-state', ({ roomId, audioEnabled, videoEnabled, screenSharing }) => {
+  socket.on('group-room:media-state', ({ roomId, audioEnabled, videoEnabled, screenSharing } = {}) => {
+    if (!socket.rooms.has('room:' + roomId)) return;
     socket.to(`room:${roomId}`).emit('group-room:media-state-changed', {
       socketId: socket.id,
       audioEnabled,
@@ -1247,23 +1277,22 @@ io.on('connection', (socket) => {
 
   // Disconnection handler
   socket.on('disconnect', () => {
-    const userId = socketToUser.get(socket.id);
-    if (userId) {
-      const set = userSockets.get(userId);
-      if (set) {
-        set.delete(socket.id);
-        if (set.size === 0) {
-          userSockets.delete(userId);
-          // User has no more open tabs
-          const user = users.find((u) => u.id === userId);
-          if (user) {
-            user.status = 'offline';
-            user.lastSeen = new Date().toISOString();
-          }
-          io.emit('presence:update', { userId, status: 'offline' });
-        }
+    for (const call of activeCalls.values()) {
+      if ([call.callerSocketId, call.receiverSocketId].includes(socket.id)) {
+        finishCall(call, call.acceptedAt ? 'completed' : 'missed');
       }
-      socketToUser.delete(socket.id);
+    }
+
+    const set = userSockets.get(userId);
+    set?.delete(socket.id);
+    if (set?.size === 0) {
+      userSockets.delete(userId);
+      const disconnected = users.find((candidate) => candidate.id === userId);
+      if (disconnected) {
+        disconnected.status = 'offline';
+        disconnected.lastSeen = new Date().toISOString();
+      }
+      io.emit('presence:update', { userId, status: 'offline' });
     }
   });
 });
@@ -1272,9 +1301,11 @@ io.on('connection', (socket) => {
 // Vite Middleware / Production Server
 // ==========================================
 
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '0.0.0.0';
 
 async function startServer() {
+  if (!process.env.JWT_SECRET) throw new Error('Cần JWT_SECRET trước khi khởi động HustMess');
   const data = await loadSnapshot();
   if(data !== undefined){
     if(typeof data !== 'object' || data === null){
@@ -1285,6 +1316,7 @@ async function startServer() {
       conversations?: Conversation[];
       messages?: Message[];
       passwordHashes?: Record<string, string>;
+      callRecords?: CallRecord[];
     };
     if(!Array.isArray(snapshot.users) || !Array.isArray(snapshot.conversations) || !Array.isArray(snapshot.messages)){
       throw new Error('Snapshot phải có đủ 3 trường users, conversations, messages');
@@ -1293,7 +1325,9 @@ async function startServer() {
     conversations = snapshot.conversations;
     messages = snapshot.messages;
     passwordHashes = snapshot.passwordHashes ?? {};
+    if (Array.isArray(snapshot.callRecords)) callRecords = snapshot.callRecords;
   }
+  users = users.map((user) => ({ ...user, status: 'offline' }));
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1308,7 +1342,7 @@ async function startServer() {
     });
   }
 
-  server.listen(PORT, () => {
+  server.listen(PORT, HOST, () => {
     console.log(`[HustMess] Server running at http://localhost:${PORT}`);
     console.log(`[HustMess] WebRTC & Socket.IO signaling ready.`);
   });
