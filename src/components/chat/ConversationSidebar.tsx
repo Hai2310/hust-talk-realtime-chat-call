@@ -97,7 +97,7 @@ export const ConversationSidebar: React.FC<ConversationSidebarProps> = ({
   };
 
   return (
-    <div className="w-80 md:w-90 bg-white border-r border-[#E6E8ED] flex flex-col h-full select-none flex-shrink-0">
+    <div className="w-full md:w-72 lg:w-80 bg-white border-r border-[#E6E8ED] flex flex-col h-full select-none flex-shrink-0">
       {/* Top Header & Action */}
       <div className="p-4 pb-2 border-b border-[#E6E8ED]/60">
         <div className="flex items-center justify-between mb-3">

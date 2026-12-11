@@ -1,108 +1,78 @@
-import { User, Conversation, Message, Attachment } from '../types';
+import type { User, Conversation, Message, Attachment } from '../types';
 
-// Each browser tab keeps its own acting user so several tabs can chat as
-// different users at the same time (sent to the server as `x-user-id`).
-const USER_KEY = 'hustmess_user';
-const LOGGED_OUT_KEY = 'hustmess_logged_out';
+export type RegisterInput = {
+  name: string;
+  email: string;
+  mssv: string;
+  password: string;
+  faculty?: string;
+};
 
-function readSession(key: string): string | null {
-  try {
-    return sessionStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
+const TOKEN_KEY = 'hustmess_token';
 
-let activeUserId: string | null = readSession(USER_KEY);
-
-function setActiveUser(userId: string | null) {
-  activeUserId = userId;
-  try {
-    if (userId) {
-      sessionStorage.setItem(USER_KEY, userId);
-      sessionStorage.removeItem(LOGGED_OUT_KEY);
-    } else {
-      sessionStorage.removeItem(USER_KEY);
-      sessionStorage.setItem(LOGGED_OUT_KEY, '1');
-    }
-  } catch {
-    // ignore storage errors (private mode)
-  }
+function getToken(): string | null {
+  return sessionStorage.getItem(TOKEN_KEY);
 }
 
 function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
-  if (activeUserId) headers.set('x-user-id', activeUserId);
+  const token = getToken();
+  if (token) headers.set('Authorization', 'Bearer ' + token);
   return fetch(input, { ...init, headers });
 }
 
+async function readJson<T>(res: Response): Promise<T> {
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data === null) {
+    throw new Error(data?.error ?? 'Yêu cầu thất bại (HTTP ' + res.status + ')');
+  }
+  return data;
+}
+
 export const api = {
-  /** True when this tab explicitly logged out (so we must not auto-login). */
-  isLoggedOut(): boolean {
-    return readSession(LOGGED_OUT_KEY) === '1';
-  },
+  getToken,
 
   logout() {
-    setActiveUser(null);
+    sessionStorage.removeItem(TOKEN_KEY);
   },
 
   async getMe(): Promise<User> {
+    const token = getToken();
     const res = await apiFetch('/api/auth/me');
-    const data = await res.json();
-    setActiveUser(data.user.id);
+    if (res.status === 401 && getToken() === token) {
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+    const data = await readJson<{ user: User }>(res);
     return data.user;
   },
 
-  async switchDemoUser(userId: string): Promise<User> {
-    const res = await apiFetch('/api/auth/switch-demo', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId }),
-    });
-    const data = await res.json();
-    setActiveUser(data.user.id);
-    return data.user;
-  },
-
-  async login(email: string): Promise<User> {
+  async login(email: string, password: string): Promise<User> {
     const res = await apiFetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, password }),
     });
-    const data = await res.json();
-    setActiveUser(data.user.id);
+
+    const data = await readJson<{ user: User; token: string }>(res);
+    if (!data.token || !data.user) {
+      throw new Error('Server chưa trả về thông tin đăng nhập hợp lệ');
+    }
+    sessionStorage.setItem(TOKEN_KEY, data.token);
     return data.user;
   },
 
-  async loginWithGoogle(info: { email: string; name?: string; avatar?: string }): Promise<User> {
-    const res = await apiFetch('/api/auth/google', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(info),
-    });
-    const data = await res.json();
-    setActiveUser(data.user.id);
-    return data.user;
-  },
-
-  async register(info: { name: string; email: string; mssv: string; faculty?: string; id?: string }): Promise<User> {
+  async register({ name, email, mssv, password }: RegisterInput): Promise<void> {
     const res = await apiFetch('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(info),
+      body: JSON.stringify({ name, email, mssv, password }),
     });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      throw new Error(data.error || 'Registration failed');
-    }
-    setActiveUser(data.user.id);
-    return data.user;
+    await readJson<{ user: User }>(res);
   },
 
   async getUsers(): Promise<User[]> {
     const res = await apiFetch('/api/users');
-    const data = await res.json();
+    const data = await readJson<{ users: User[] }>(res);
     return data.users;
   },
 
@@ -112,14 +82,13 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(profileData),
     });
-    const data = await res.json();
+    const data = await readJson<{ user: User }>(res);
     return data.user;
   },
 
-  async getConversations(userId?: string): Promise<Conversation[]> {
-    const url = userId ? `/api/conversations?userId=${userId}` : '/api/conversations';
-    const res = await apiFetch(url);
-    const data = await res.json();
+  async getConversations(): Promise<Conversation[]> {
+    const res = await apiFetch('/api/conversations');
+    const data = await readJson<{ conversations: Conversation[] }>(res);
     return data.conversations;
   },
 
@@ -129,7 +98,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetUserId }),
     });
-    const data = await res.json();
+    const data = await readJson<{ conversation: Conversation }>(res);
     return data.conversation;
   },
 
@@ -139,14 +108,35 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, description, memberIds }),
     });
-    const data = await res.json();
+    const data = await readJson<{ conversation: Conversation }>(res);
     return data.conversation;
   },
 
-  async getMessages(conversationId: string): Promise<Message[]> {
-    const res = await apiFetch(`/api/conversations/${conversationId}/messages`);
-    const data = await res.json();
-    return data.messages;
+  async getMessages(conversationId: string, before?: string) {
+    const query = before ? '?' + new URLSearchParams({ before }) : '';
+    const res = await apiFetch('/api/conversations/' + conversationId + '/messages' + query);
+    return readJson<{ messages: Message[]; nextBefore: string | null }>(res);
+  },
+
+  async addGroupMember(conversationId: string, userId: string): Promise<Conversation> {
+    const res = await apiFetch('/api/conversations/' + conversationId + '/members', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    });
+    return (await readJson<{ conversation: Conversation }>(res)).conversation;
+  },
+
+  async removeGroupMember(conversationId: string, userId: string): Promise<Conversation> {
+    const res = await apiFetch('/api/conversations/' + conversationId + '/members/' + encodeURIComponent(userId), {
+      method: 'DELETE',
+    });
+    return (await readJson<{ conversation: Conversation }>(res)).conversation;
+  },
+
+  async getRtcConfig() {
+    const res = await apiFetch('/api/rtc-config');
+    return readJson<{ iceServers: RTCIceServer[] }>(res);
   },
 
   async sendMessage(
@@ -161,7 +151,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content, type, attachments, replyTo }),
     });
-    const data = await res.json();
+    const data = await readJson<{ message: Message }>(res);
     return data.message;
   },
 
@@ -196,7 +186,7 @@ export const api = {
       method: 'POST',
       body: formData,
     });
-    const data = await res.json();
+    const data = await readJson<{ attachment: Attachment }>(res);
     return data.attachment;
   },
 

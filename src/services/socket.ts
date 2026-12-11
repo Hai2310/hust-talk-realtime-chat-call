@@ -1,10 +1,13 @@
-import { io, Socket } from 'socket.io-client';
+import { io, type Socket } from 'socket.io-client';
+import { api } from './api';
 
 let socket: Socket | null = null;
 
 export function getSocket(): Socket {
   if (!socket) {
     socket = io(window.location.origin, {
+      autoConnect: false,
+      auth: (sendAuth) => sendAuth({ token: api.getToken() }),
       transports: ['websocket', 'polling'],
       upgrade: true,
       reconnection: true,
@@ -25,17 +28,16 @@ export function getSocket(): Socket {
   return socket;
 }
 
-export function joinUserSocket(userId: string) {
-  const s = getSocket();
-  s.emit('auth:join', { userId });
+export function disconnectSocket() {
+  socket?.disconnect();
+  socket = null;
 }
 
-export function joinConversationRoom(conversationId: string) {
-  const s = getSocket();
-  s.emit('conversation:join', conversationId);
+export async function joinConversationRoom(conversationId: string) {
+  const result = await getSocket().timeout(5000).emitWithAck('conversation:join', conversationId);
+  if (!result?.success) throw new Error(result?.error ?? 'Không vào được phòng chat');
 }
 
 export function leaveConversationRoom(conversationId: string) {
-  const s = getSocket();
-  s.emit('conversation:leave', conversationId);
+  socket?.emit('conversation:leave', conversationId);
 }

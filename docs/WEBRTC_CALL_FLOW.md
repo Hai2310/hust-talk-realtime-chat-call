@@ -1,49 +1,12 @@
-# Luồng gọi thoại/video 1-1
+# Luồng gọi thoại và video 1–1
 
-Server chỉ làm **signaling** qua Socket.IO; luồng media đi trực tiếp giữa hai trình duyệt.
+Trình duyệt xin quyền mic/camera, lấy cấu hình ICE qua `GET /api/rtc-config` và gửi `call:invite`.
+Người nhận chọn chấp nhận hoặc từ chối. Với cuộc gọi được chấp nhận, Socket.IO chuyển tiếp SDP và ICE giữa hai bên. Media đi trực tiếp khi ICE tìm được đường đi, hoặc qua TURN nếu cần relay. Mic/camera yêu cầu HTTPS hoặc localhost.
 
-```mermaid
-sequenceDiagram
-  participant A as Người gọi
-  participant S as Server
-  participant B as Người nhận
-  A->>S: call:invite
-  S->>B: call:incoming
-  B->>S: call:accept
-  S->>A: call:accepted
-  A->>S: webrtc:offer (SDP)
-  S->>B: webrtc:offer
-  B->>S: webrtc:answer (SDP)
-  S->>A: webrtc:answer
-  A-->>B: webrtc:ice-candidate (hai chiều qua server)
-  A-->>B: Media P2P
-  A->>S: call:end
-  S->>B: call:ended
-```
+Server ghi cuộc gọi đã nhận, nhỡ hoặc bị từ chối. Khi chưa có người nhận sau 45 giây, server đóng luồng mời gọi và lưu cuộc gọi nhỡ.
 
-Nếu người nhận không có socket nào đang mở, server trả `call:failed { reason: 'offline' }`.
-Khi nhận `call:end`, server lưu một `CallRecord`: `completed` nếu `duration > 0`, ngược lại `missed`.
+## Cấu hình STUN/TURN
 
-Phía client (`App.tsx`):
+Mặc định backend trả STUN. Để dùng coturn, đặt `TURN_URLS` và `TURN_SHARED_SECRET` trên server. Các URL phân cách bằng dấu phẩy và phải trỏ tới TURN đã hoạt động. Cấu hình cùng khóa cho coturn với `use-auth-secret` và `static-auth-secret`. API chỉ trả thông tin truy cập tạm thời cho người đã đăng nhập. [Tài liệu coturn](https://github.com/coturn/coturn/blob/master/README.turnserver)
 
-- Người gọi tự huỷ cuộc gọi sau 45 giây không ai trả lời (ghi nhận là nhỡ).
-- Đang trong cuộc gọi mà có cuộc gọi đến sẽ tự động bị từ chối.
-- Khi người gọi huỷ, modal "cuộc gọi đến" của người nhận tự đóng (nhờ `callId` trong `call:ended`).
-- `ActiveCallModal` hiển thị trạng thái `Connecting...` và chỉ đếm giờ khi kết nối thành công; độ trễ hiển thị
-  là RTT thật từ `getStats()`.
-
-## `WebRTCManager` (`src/services/webrtc.ts`)
-
-| Phương thức | Vai trò |
-| --- | --- |
-| `initLocalStream(video, audio, userName)` | Lấy camera/micro (720p/30fps, lọc ồn, khử vọng); nếu không có thiết bị thì tạo luồng tổng hợp bằng canvas + AudioContext |
-| `createPeerConnection()` | Tạo `RTCPeerConnection`, gắn track, nối `onIceCandidate`, `onRemoteStream`, `onConnectionStateChange` |
-| `createOffer()` / `handleOffer()` / `handleAnswer()` | Trao đổi SDP |
-| `addIceCandidate()` | Thêm ICE; ứng viên đến sớm được xếp hàng cho tới khi có remote description |
-| `toggleAudio()` / `toggleVideo()` | Bật/tắt track cục bộ |
-| `startScreenShare()` / `stopScreenShare()` | Thay track video bằng màn hình rồi khôi phục |
-| `getRoundTripTimeMs()` | RTT (ms) của cặp ICE candidate đang dùng |
-| `close()` | Dừng track, đóng kết nối, dọn bộ phân tích âm thanh |
-
-Cấu hình ICE: 5 STUN server của Google, `bundlePolicy: 'max-bundle'`, `rtcpMuxPolicy: 'require'`.
-Mức âm thanh cục bộ/từ xa được lấy mẫu mỗi 100ms qua `AnalyserNode` (callback `onAudioLevels`).
+Để xác nhận relay, gọi qua hai mạng khác nhau và kiểm tra loại ICE candidate được chọn trong `chrome://webrtc-internals`. Kết quả kiểm thử localhost chỉ xác nhận luồng WebRTC và phát media giữa hai tab.

@@ -1,29 +1,13 @@
-# Danh sách kiểm thử thủ công
+# Kiểm thử bản tích hợp 16/12
 
-Dự án chưa có test tự động; dùng danh sách này trước khi phát hành. Mở **hai** cửa sổ trình duyệt
-(một ẩn danh) với hai người dùng khác nhau.
+| Luồng | Kết quả quan sát |
+| --- | --- |
+| Tài khoản | Hai tài khoản JWT riêng đăng nhập trên Chrome. Danh bạ nhận tài khoản mới. |
+| Chat 1–1 | Gửi hai chiều ngay trên web. Cả hai tab còn đủ tin khi tải lại. Tin giống nội dung có ID riêng. |
+| Chat nhóm | Thành viên mới vào được nhóm và nhận tin. Thành viên bị xóa rời phòng và mất quyền vào lại. |
+| Tin nhắn | API phân trang, trả lời, reaction, ghim, xóa và gửi tệp văn bản qua kiểm thử tích hợp. |
+| Gọi 1–1 | Hai tab Chrome headless nhận track âm thanh và khung hình WebRTC khi dùng thiết bị thử. Kết thúc đồng bộ. API lưu và lọc lịch sử theo tài khoản. |
+| Màn hình hẹp | Chrome giả lập 390 px hiển thị nút quay về và chuyển được về danh sách hội thoại. |
+| Kỹ thuật | TypeScript và Vite build chạy thành công. |
 
-## Xác thực & hồ sơ
-- [ ] Đăng nhập bằng email mẫu (ví dụ `dung.nv@hust.edu.vn`).
-- [ ] Đăng ký thiếu tên hoặc MSSV bị từ chối với thông báo lỗi.
-- [ ] Đăng ký hợp lệ: user mới xuất hiện trong danh bạ và các nhóm mặc định.
-- [ ] Sửa hồ sơ/trạng thái, người kia thấy `presence` thay đổi.
-
-## Nhắn tin
-- [ ] Gửi tin 1-1 và trong nhóm, người kia nhận ngay không cần tải lại.
-- [ ] Chỉ báo "đang nhập" xuất hiện rồi biến mất.
-- [ ] Reply, reaction (bật/tắt), ghim, xóa đồng bộ giữa hai cửa sổ.
-- [ ] Tải ảnh, tài liệu (< 50MB) lên và mở được từ `/uploads/...`.
-- [ ] Ghi âm voice message, nghe lại bằng trình phát.
-
-## Cuộc gọi
-- [ ] Gọi thoại: người nhận thấy modal cuộc gọi đến và nghe chuông.
-- [ ] Chấp nhận → hai bên kết nối, có tiếng và/hoặc hình.
-- [ ] Bật/tắt mic, camera; chia sẻ màn hình rồi dừng.
-- [ ] Từ chối cuộc gọi; kết thúc cuộc gọi từ cả hai phía.
-- [ ] Gọi người đang offline nhận thông báo thất bại.
-- [ ] Lịch sử cuộc gọi hiển thị cuộc vừa xong.
-
-## Giao diện
-- [ ] Đổi ngôn ngữ vi ↔ en và giữ nguyên sau khi tải lại.
-- [ ] Bố cục hiển thị đúng trên màn hình hẹp và rộng.
+Các bài kiểm thử dùng server cục bộ với kho dữ liệu thử. TURN production, camera/mic vật lý qua hai mạng và địa chỉ triển khai công khai cần xác nhận riêng.

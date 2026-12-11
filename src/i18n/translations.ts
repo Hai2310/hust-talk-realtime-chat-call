@@ -6,6 +6,12 @@ export const vi = {
   platformBadge: 'Cổng giao tiếp sinh viên & giảng viên HUST',
 
   // Navigation
+  loadOlderMessages: 'Tải tin nhắn cũ hơn',
+  callEnableAudio: 'Bật âm thanh',
+  callMediaError: 'Không thể bắt đầu cuộc gọi. Hãy kiểm tra quyền mic và camera.',
+  groupSelectMember: 'Chọn người để thêm',
+  groupAddMember: 'Thêm thành viên',
+  groupRemoveMember: 'Xóa thành viên',
   navMessages: 'Tin nhắn',
   navContacts: 'Danh bạ',
   navGroups: 'Nhóm học tập',
@@ -207,6 +213,12 @@ export const en: typeof vi = {
   universityName: 'Hanoi University of Science and Technology',
   platformBadge: 'HUST Student & Faculty Communication Portal',
 
+  loadOlderMessages: 'Load older messages',
+  callEnableAudio: 'Enable audio',
+  callMediaError: 'Unable to start the call. Check microphone and camera permissions.',
+  groupSelectMember: 'Select a person to add',
+  groupAddMember: 'Add member',
+  groupRemoveMember: 'Remove member',
   navMessages: 'Messages',
   navContacts: 'Contacts',
   navGroups: 'Study Groups',

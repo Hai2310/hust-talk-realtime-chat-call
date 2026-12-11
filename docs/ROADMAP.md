@@ -1,19 +1,13 @@
-# Lộ trình
+# Phạm vi bản tích hợp mốc 16/12
 
-## Gần
-- [ ] Lưu trữ bền vững (SQLite/PostgreSQL) cho người dùng, tin nhắn, lịch sử cuộc gọi.
-- [ ] Xác thực thật bằng JWT + gắn danh tính theo từng socket/request.
-- [ ] Đếm tin chưa đọc (`unreadCount`) và cập nhật trạng thái `delivered`/`read`.
-- [ ] Sửa tin nhắn (`isEdited`) và phân trang lịch sử tin nhắn.
+- Đăng ký, đăng nhập bằng mật khẩu, JWT, khôi phục phiên và danh bạ.
+- Chat 1–1 và chat nhóm, trả lời, cảm xúc, ghim, xóa, đính kèm, tải lịch sử từng trang và lưu JSON.
+- Chủ nhóm thêm/xóa thành viên. Danh sách phòng đồng bộ qua Socket.IO.
+- Gọi thoại/video 1–1, ghi lịch sử cuộc gọi và hỗ trợ cấu hình STUN/TURN.
+- Màn hình chat hẹp có điều hướng giữa danh sách và cuộc trò chuyện.
 
-## Trung hạn
-- [ ] Họp nhóm thật sự bằng kết nối mesh qua các sự kiện `group-room:*` có sẵn ở server.
-- [ ] Thêm TURN server để gọi ổn định qua NAT.
-- [ ] Thông báo đẩy (Web Push) và tab "Thông báo".
-- [ ] Ghi nhận cuộc gọi nhỡ/bị từ chối vào `CallRecord`.
-- [ ] Kiểm thử tự động (Vitest cho client, supertest cho API).
+## Mở rộng
 
-## Xa hơn
-- [ ] Tìm kiếm toàn văn trong tin nhắn.
-- [ ] Mã hoá đầu cuối cho hội thoại 1-1.
-- [ ] Ứng dụng di động (React Native/PWA).
+- Kết nối media họp nhóm. Màn hình nhóm hiện ở mức minh họa.
+- Đồng bộ đã đọc giữa thiết bị, chỉnh sửa tin nhắn, tìm kiếm toàn văn và thông báo đẩy.
+- Triển khai với lưu trữ bền vững và kiểm thử TURN qua hai mạng khác nhau.

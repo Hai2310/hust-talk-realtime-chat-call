@@ -11,6 +11,7 @@ import {
   Bell,
   ShieldCheck,
   UserPlus,
+  UserMinus,
   Download,
   ExternalLink,
 } from 'lucide-react';
@@ -21,6 +22,8 @@ interface InfoPanelProps {
   allUsers: User[];
   onClose: () => void;
   onlineUserIds: Set<string>;
+  currentUserId: string;
+  onChangeGroupMember: (userId: string, remove: boolean) => Promise<void>;
 }
 
 export const InfoPanel: React.FC<InfoPanelProps> = ({
@@ -29,10 +32,34 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
   allUsers,
   onClose,
   onlineUserIds,
+  currentUserId,
+  onChangeGroupMember,
 }) => {
   const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'members' | 'media' | 'files' | 'pins'>('members');
   const [isMuted, setIsMuted] = useState(conversation.isMuted || false);
+
+  const [selectedUser, setSelectedUser] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [membershipError, setMembershipError] = useState('');
+  const canManage = conversation.type === 'group' && conversation.members.some(
+    (member) => member.userId === currentUserId && member.role === 'owner',
+  );
+  const availableUsers = allUsers.filter((user) => !conversation.members.some((member) => member.userId === user.id));
+
+  async function changeMember(userId: string, remove: boolean) {
+    if (!userId || busy) return;
+    setBusy(true);
+    setMembershipError('');
+    try {
+      await onChangeGroupMember(userId, remove);
+      setSelectedUser('');
+    } catch (error) {
+      setMembershipError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   // Extract shared media
   const mediaList = messages.flatMap(
@@ -58,7 +85,7 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
   });
 
   return (
-    <div className="w-80 bg-white border-l border-[#E6E8ED] flex flex-col h-full select-none flex-shrink-0 animate-in slide-in-from-right duration-200">
+    <div className="fixed inset-0 z-40 md:static md:z-auto w-full md:w-80 bg-white border-l border-[#E6E8ED] flex flex-col h-full select-none flex-shrink-0 animate-in slide-in-from-right duration-200">
       {/* Header */}
       <div className="p-4 border-b border-[#E6E8ED] flex items-center justify-between">
         <h2 className="text-sm font-bold text-[#18202B]">
@@ -153,6 +180,24 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
       <div className="flex-1 overflow-y-auto p-3">
         {activeTab === 'members' && (
           <div className="space-y-2">
+            {membershipError && <p role="alert" className="text-xs text-red-700">{membershipError}</p>}
+            {canManage && availableUsers.length > 0 && (
+              <form className="flex gap-2" onSubmit={(event) => {
+                event.preventDefault();
+                void changeMember(selectedUser, false);
+              }}>
+                <select aria-label={t('groupSelectMember')} value={selectedUser}
+                  onChange={(event) => setSelectedUser(event.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-xs">
+                  <option value="">{t('groupSelectMember')}</option>
+                  {availableUsers.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+                </select>
+                <button type="submit" disabled={busy || !selectedUser} aria-label={t('groupAddMember')}
+                  className="rounded-lg bg-[#B5121B] px-2 text-white disabled:opacity-50">
+                  <UserPlus size={16} />
+                </button>
+              </form>
+            )}
             {members.map((m) => (
               <div
                 key={m.userId}
@@ -188,6 +233,14 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
                     </p>
                   </div>
                 </div>
+                {canManage && m.role !== 'owner' && (
+                  <button type="button" disabled={busy} title={t('groupRemoveMember')}
+                    aria-label={t('groupRemoveMember') + ': ' + (m.user?.name ?? m.userId)}
+                    onClick={() => void changeMember(m.userId, true)}
+                    className="rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-50">
+                    <UserMinus size={16} />
+                  </button>
+                )}
               </div>
             ))}
           </div>

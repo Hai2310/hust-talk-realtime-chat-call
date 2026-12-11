@@ -72,7 +72,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         scrollToBottom(isMyMessage ? 'smooth' : 'auto');
       });
     }
-  }, [messages.length, currentUser?.id]);
+  }, [messages.at(-1)?.id, currentUser?.id]);
 
   const formatMessageTime = (isoString: string) => {
     const d = new Date(isoString);
@@ -322,7 +322,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               </div>
 
               {/* Hover Quick Actions Bar */}
-              {hoveredMsgId === msg.id && !isSending && (
+              {(hoveredMsgId === msg.id || activeReactionPickerId === msg.id) && !isSending && (
                 <div
                   className={`flex items-center gap-0.5 bg-white border border-[#E6E8ED] rounded-xl px-1.5 py-1 shadow-md z-10 transition-all ${
                     isSender ? 'mr-1' : 'ml-1'

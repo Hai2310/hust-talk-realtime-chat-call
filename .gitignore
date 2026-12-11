@@ -16,3 +16,7 @@ uploads/
 
 # Cache của TypeScript
 *.tsbuildinfo
+
+# Bản lưu dữ liệu cục bộ
+/data/chat-snapshot.json
+/data/chat-snapshot.json.tmp
