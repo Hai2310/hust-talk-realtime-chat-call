@@ -1,11 +1,12 @@
 import { io, type Socket } from 'socket.io-client';
 import { api } from './api';
+import { backendOrigin } from './backend';
 
 let socket: Socket | null = null;
 
 export function getSocket(): Socket {
   if (!socket) {
-    socket = io(window.location.origin, {
+    socket = io(backendOrigin, {
       autoConnect: false,
       auth: (sendAuth) => sendAuth({ token: api.getToken() }),
       transports: ['websocket', 'polling'],

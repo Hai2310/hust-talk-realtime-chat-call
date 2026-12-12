@@ -1,4 +1,5 @@
 import type { User, Conversation, Message, Attachment } from '../types';
+import { backendUrl } from './backend';
 
 export type RegisterInput = {
   name: string;
@@ -18,7 +19,7 @@ function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   const token = getToken();
   if (token) headers.set('Authorization', 'Bearer ' + token);
-  return fetch(input, { ...init, headers });
+  return fetch(backendUrl(input), { ...init, headers });
 }
 
 async function readJson<T>(res: Response): Promise<T> {

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Conversation, Message, User } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { attachmentUrl } from '../../services/backend';
 import {
   X,
   Users,
@@ -255,12 +256,12 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
                 {mediaList.map((item) => (
                   <a
                     key={item.id}
-                    href={item.url}
+                    href={attachmentUrl(item.url)}
                     target="_blank"
                     rel="noreferrer"
                     className="aspect-square rounded-xl overflow-hidden border border-[#E6E8ED] hover:opacity-80 transition-opacity"
                   >
-                    <img src={item.url} alt={item.name} className="w-full h-full object-cover" />
+                    <img src={attachmentUrl(item.url)} alt={item.name} className="w-full h-full object-cover" />
                   </a>
                 ))}
               </div>
@@ -276,7 +277,7 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
               fileList.map((item) => (
                 <a
                   key={item.id}
-                  href={item.url}
+                  href={attachmentUrl(item.url)}
                   download={item.name}
                   className="flex items-center gap-2.5 p-2 rounded-xl bg-[#F7F8FA] hover:bg-[#E6E8ED] transition-colors"
                 >
