@@ -17,10 +17,51 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-// The browser, REST API and Socket.IO share one origin.
+const frontendOrigins = new Set(
+  (process.env.FRONTEND_ORIGINS ?? '').split(',').map((value) => value.trim()).filter(Boolean)
+    .map((value) => {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+        throw new Error('FRONTEND_ORIGINS chỉ chấp nhận URL HTTP hoặc HTTPS');
+      }
+      return url.origin;
+    }),
+);
+const crossOriginMethods = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'];
+const crossOriginHeaders = ['Authorization', 'Content-Type'];
+
+function allowsOrigin(origin: string | undefined, host: string | undefined): boolean {
+  if (!origin || frontendOrigins.has(origin)) return true;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
 const io = new SocketIOServer(server, {
   pingInterval: 10000,
   pingTimeout: 5000,
+  cors: { origin: [...frontendOrigins], methods: crossOriginMethods, allowedHeaders: crossOriginHeaders },
+  allowRequest: (request, callback) => {
+    callback(null, allowsOrigin(request.headers.origin, request.headers.host));
+  },
+});
+
+app.use(['/api', '/uploads'], (req, res, next) => {
+  const origin = req.get('Origin');
+  res.vary('Origin');
+  if (!origin) return next();
+  if (!allowsOrigin(origin, req.get('Host'))) {
+    return res.status(403).json({ error: 'Tên miền frontend chưa được phép truy cập' });
+  }
+  if (frontendOrigins.has(origin)) {
+    res.set('Access-Control-Allow-Origin', origin);
+    res.set('Access-Control-Allow-Methods', crossOriginMethods.join(', '));
+    res.set('Access-Control-Allow-Headers', crossOriginHeaders.join(', '));
+    if (req.method === 'OPTIONS') return res.status(204).end();
+  }
+  return next();
 });
 
 app.use(express.json({ limit: '50mb' }));
@@ -1335,7 +1376,7 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
+  } else if (process.env.BACKEND_ONLY !== 'true') {
     app.use(express.static(path.resolve(__dirname, 'dist')));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
