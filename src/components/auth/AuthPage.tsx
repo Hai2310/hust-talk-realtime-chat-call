@@ -1,5 +1,11 @@
 import React, { useState } from 'react';
-import type { RegisterInput } from '../../services/api';
+import { RegistrationError, type RegisterInput } from '../../services/api';
+import {
+  validateRegistration,
+  type RegistrationErrors,
+  type RegistrationField,
+  type RegistrationIssue,
+} from '../../../shared/registration';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { HustOfficialLogo } from '../common/HustOfficialLogo';
 import { LanguageToggle } from '../common/LanguageToggle';
@@ -16,6 +22,34 @@ import {
   AlertCircle,
   ShieldCheck,
 } from 'lucide-react';
+
+type FormField = RegistrationField | 'confirmPassword';
+type FormIssue = RegistrationIssue | 'confirmationRequired' | 'confirmationMismatch';
+type FormErrors = Partial<Record<FormField, FormIssue>>;
+
+const issueLabels = {
+  nameRequired: 'nameRequiredError',
+  mssvRequired: 'idRequiredError',
+  emailRequired: 'registerEmailRequired',
+  emailInvalid: 'registerEmailInvalid',
+  emailInUse: 'registerEmailInUse',
+  mssvInUse: 'registerMssvInUse',
+  passwordRequired: 'registerPasswordRequired',
+  passwordTooShort: 'registerPasswordTooShort',
+  passwordTooLong: 'registerPasswordTooLong',
+  confirmationRequired: 'registerConfirmationRequired',
+  confirmationMismatch: 'registerConfirmationMismatch',
+} as const satisfies Record<FormIssue, string>;
+
+const inputValidationStyles =
+  'aria-invalid:border-red-500 aria-invalid:focus:border-red-600 motion-safe:transition-colors motion-safe:duration-200';
+
+function focusInvalidField(form: HTMLFormElement, fields: FormErrors) {
+  const first = Array.from(form.elements).find(
+    (element) => element instanceof HTMLInputElement && fields[element.name as FormField],
+  );
+  if (first instanceof HTMLInputElement) requestAnimationFrame(() => first.focus());
+}
 
 interface AuthPageProps {
   onLogin: (email: string, password: string) => Promise<void>;
@@ -38,6 +72,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [registrationSubmitted, setRegistrationSubmitted] = useState(false);
+  const [serverFields, setServerFields] = useState<RegistrationErrors>({});
+  const [legacyConflict, setLegacyConflict] = useState(false);
 
   // Forgot Password Modal
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -56,25 +93,67 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
     'Viện Kinh tế & Quản lý (SEM)',
   ];
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting) return;
-    setErrorMsg('');
+  const { errors: invalidRegistration, values: registration } = validateRegistration({ name, email, mssv, password });
+  const validationErrors: FormErrors = { ...invalidRegistration };
+  if (!confirmPassword) validationErrors.confirmPassword = 'confirmationRequired';
+  else if (confirmPassword !== password) validationErrors.confirmPassword = 'confirmationMismatch';
 
-    if (!email.trim() || !password) {
-      setErrorMsg(language === 'vi' ? 'Vui lòng nhập email và mật khẩu.' : 'Please enter email and password.');
-      return;
+  const fieldErrors: FormErrors = tab === 'register' && registrationSubmitted
+    ? { ...serverFields, ...validationErrors }
+    : {};
+
+  function fieldAttributes(field: FormField) {
+    const id = `auth-${field}`;
+    const unresolvedConflict = legacyConflict && (field === 'email' || field === 'mssv');
+    const describedBy = fieldErrors[field] || (field === 'password' && tab === 'register')
+      ? `${id}-message`
+      : unresolvedConflict ? 'auth-form-error' : undefined;
+    return {
+      id,
+      name: field,
+      'aria-invalid': Boolean(fieldErrors[field] || unresolvedConflict),
+      'aria-describedby': describedBy,
+    };
+  }
+
+  function fieldMessage(field: FormField) {
+    const issue = fieldErrors[field];
+    if (!issue && field !== 'password') return null;
+    return (
+      <p
+        id={`auth-${field}-message`}
+        className={`mt-1.5 text-xs ${issue ? 'text-red-700' : 'text-hust-text-muted'}`}
+      >
+        {t(issue ? issueLabels[issue] : 'registerPasswordHint')}
+      </p>
+    );
+  }
+
+  function clearServerField(field: RegistrationField) {
+    setServerFields((previous) => ({ ...previous, [field]: undefined }));
+    if ((field === 'email' || field === 'mssv') && legacyConflict) {
+      setLegacyConflict(false);
+      setErrorMsg('');
     }
+  }
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting) return;
+    const form = event.currentTarget;
+    setErrorMsg('');
+    setLegacyConflict(false);
+    setServerFields({});
 
     if (tab === 'register') {
-      if (!name.trim() || !mssv.trim()) {
-        setErrorMsg(language === 'vi' ? 'Vui lòng nhập họ tên và MSSV.' : 'Please enter your full name and student ID.');
+      setRegistrationSubmitted(true);
+      if (Object.keys(validationErrors).length) {
+        focusInvalidField(form, validationErrors);
         return;
       }
-      if (password !== confirmPassword) {
-        setErrorMsg(language === 'vi' ? 'Mật khẩu xác nhận không khớp!' : 'Passwords do not match!');
-        return;
-      }
+    } else if (!email.trim() || !password) {
+      setErrorMsg(language === 'vi' ? 'Vui lòng nhập email và mật khẩu.' : 'Please enter email and password.');
+      return;
     }
 
     setSubmitting(true);
@@ -82,17 +161,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
       if (tab === 'login') {
         await onLogin(email.trim(), password);
       } else {
-        await onRegister({
-          name: name.trim(),
-          email: email.trim(),
-          mssv: mssv.trim(),
-          password,
-          faculty,
-        });
+        await onRegister({ ...registration, faculty });
       }
     } catch (error) {
-      const fallback = language === 'vi' ? 'Yêu cầu thất bại. Vui lòng thử lại.' : 'Request failed. Please try again.';
-      setErrorMsg(error instanceof Error ? error.message : fallback);
+      if (error instanceof RegistrationError && Object.keys(error.fields).length) {
+        setServerFields(error.fields);
+        focusInvalidField(form, error.fields);
+      } else if (error instanceof RegistrationError && error.isConflict) {
+        setLegacyConflict(true);
+        setErrorMsg(t('registerIdentifiersInUse'));
+        const emailInput = form.elements.namedItem('email');
+        if (emailInput instanceof HTMLInputElement) requestAnimationFrame(() => emailInput.focus());
+      } else {
+        const fallback = language === 'vi' ? 'Yêu cầu thất bại. Vui lòng thử lại.' : 'Request failed. Please try again.';
+        setErrorMsg(error instanceof Error ? error.message : fallback);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -144,6 +227,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
               onClick={() => {
                 setTab('login');
                 setErrorMsg('');
+                setLegacyConflict(false);
+                setRegistrationSubmitted(false);
+                setServerFields({});
               }}
               className={`flex-1 py-2 rounded-xl transition-all ${
                 tab === 'login'
@@ -158,6 +244,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
               onClick={() => {
                 setTab('register');
                 setErrorMsg('');
+                setLegacyConflict(false);
+                setRegistrationSubmitted(false);
+                setServerFields({});
               }}
               className={`flex-1 py-2 rounded-xl transition-all ${
                 tab === 'register'
@@ -171,57 +260,65 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
 
           {/* Error Message if any */}
           {errorMsg && (
-            <div role="alert" className="flex items-center gap-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-600 text-xs mb-4">
+            <div id="auth-form-error" role="alert" className="flex items-center gap-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-600 text-xs mb-4">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />
               <span>{errorMsg}</span>
             </div>
           )}
 
           {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} noValidate={tab === 'register'} className="space-y-3.5">
             {tab === 'register' && (
               <>
                 {/* Full name */}
                 <div>
-                  <label className="block text-xs font-semibold text-[#18202B] mb-1">
+                  <label htmlFor="auth-name" className="block text-xs font-semibold text-[#18202B] mb-1">
                     {t('fullNameLabel')} *
                   </label>
                   <div className="relative">
                     <UserIcon className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
                     <input
+                      {...fieldAttributes('name')}
                       type="text"
                       required
+                      readOnly={submitting}
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      onChange={(e) => { setName(e.target.value); clearServerField('name'); }}
                       placeholder="Nguyễn Văn A"
-                      className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
+                      className={`w-full pl-10 pr-3.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white ${inputValidationStyles}`}
                     />
                   </div>
+                  {fieldMessage('name')}
                 </div>
 
                 {/* MSSV / ID & Faculty */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-xs font-semibold text-[#18202B] mb-1">
+                    <label htmlFor="auth-mssv" className="block text-xs font-semibold text-[#18202B] mb-1">
                       {t('mssvLabel')} <span className="text-[#B5121B]">*</span>
                     </label>
                     <div className="relative">
                       <GraduationCap className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" />
                       <input
+                        {...fieldAttributes('mssv')}
                         type="text"
                         required
+                        readOnly={submitting}
                         value={mssv}
-                        onChange={(e) => setMssv(e.target.value)}
+                        onChange={(e) => { setMssv(e.target.value); clearServerField('mssv'); }}
                         placeholder={t('mssvPlaceholder')}
-                        className="w-full pl-9 pr-2.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white font-mono"
+                        className={`w-full pl-9 pr-2.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white font-mono ${inputValidationStyles}`}
                       />
                     </div>
+                    {fieldMessage('mssv')}
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#18202B] mb-1">
+                    <label htmlFor="auth-faculty" className="block text-xs font-semibold text-[#18202B] mb-1">
                       {t('facultyLabel')}
                     </label>
                     <select
+                      id="auth-faculty"
+                      disabled={submitting}
                       value={faculty}
                       onChange={(e) => setFaculty(e.target.value)}
                       className="w-full px-2.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
@@ -239,26 +336,29 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
 
             {/* Email */}
             <div>
-              <label className="block text-xs font-semibold text-[#18202B] mb-1">
+              <label htmlFor="auth-email" className="block text-xs font-semibold text-[#18202B] mb-1">
                 {t('emailLabel')} *
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
                 <input
+                  {...fieldAttributes('email')}
                   type="email"
                   required
+                  readOnly={submitting}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => { setEmail(e.target.value); clearServerField('email'); }}
                   placeholder={t('emailPlaceholder')}
-                  className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
+                  className={`w-full pl-10 pr-3.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white ${inputValidationStyles}`}
                 />
               </div>
+              {fieldMessage('email')}
             </div>
 
             {/* Password */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-[#18202B]">
+                <label htmlFor="auth-password" className="text-xs font-semibold text-[#18202B]">
                   {t('passwordLabel')} *
                 </label>
                 {tab === 'login' && (
@@ -274,12 +374,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
               <div className="relative">
                 <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
                 <input
+                  {...fieldAttributes('password')}
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete={tab === 'register' ? 'new-password' : 'current-password'}
                   required
+                  readOnly={submitting}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    clearServerField('password');
+                  }}
                   placeholder="••••••••"
-                  className="w-full pl-10 pr-10 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
+                  className={`w-full pl-10 pr-10 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white ${inputValidationStyles}`}
                 />
                 <button
                   type="button"
@@ -289,23 +395,27 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {tab === 'register' && fieldMessage('password')}
             </div>
 
             {/* Confirm Password in Register Mode */}
             {tab === 'register' && (
               <div>
-                <label className="block text-xs font-semibold text-[#18202B] mb-1">
+                <label htmlFor="auth-confirmPassword" className="block text-xs font-semibold text-[#18202B] mb-1">
                   {t('confirmPasswordLabel')} *
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
                   <input
+                    {...fieldAttributes('confirmPassword')}
                     type={showConfirmPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
                     required
+                    readOnly={submitting}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-10 pr-10 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
+                    className={`w-full pl-10 pr-10 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white ${inputValidationStyles}`}
                   />
                   <button
                     type="button"
@@ -315,6 +425,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
                     {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                {fieldMessage('confirmPassword')}
               </div>
             )}
 

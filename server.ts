@@ -1,3 +1,4 @@
+import { validateRegistration, type RegistrationErrors } from './shared/registration';
 import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
@@ -555,37 +556,28 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
 
 // Register: Bắt buộc phải có Tên và ID (MSSV)
 app.post('/api/auth/register', async (req: Request, res: Response) => {
-  const { name, email, mssv, password } = req.body ?? {};
-
-  if (
-    typeof name !== 'string' || !name.trim() ||
-    typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
-    typeof mssv !== 'string' || !mssv.trim() ||
-    typeof password !== 'string' || password.length < 8 ||
-    Buffer.byteLength(password, 'utf8') > 72
-  ) {
-    return res.status(400).json({ error: 'Thông tin đăng ký không hợp lệ' });
+  const { values, errors } = validateRegistration(req.body ?? {});
+  if (Object.keys(errors).length) {
+    return res.status(400).json({ error: 'Thông tin đăng ký không hợp lệ', fieldErrors: errors });
   }
-
-  const cleanEmail = email.trim().toLowerCase();
-  const cleanMssv = mssv.trim();
+  const { name, email, mssv, password } = values;
 
   try {
     const hash = await bcrypt.hash(password, 12);
 
-    const alreadyExists = users.some(
-      (u) => u.email.trim().toLowerCase() === cleanEmail || u.mssv === cleanMssv
-    );
-
-    if (alreadyExists) {
-      return res.status(409).json({ error: 'Email hoặc MSSV đã được dùng' });
+    // Kiểm tra lại dữ liệu hiện hành sau bước băm bất đồng bộ.
+    const conflicts: RegistrationErrors = {};
+    if (users.some((user) => user.email.trim().toLowerCase() === email)) conflicts.email = 'emailInUse';
+    if (users.some((user) => user.mssv === mssv)) conflicts.mssv = 'mssvInUse';
+    if (Object.keys(conflicts).length) {
+      return res.status(409).json({ error: 'Email hoặc MSSV đã được dùng', fieldErrors: conflicts });
     }
 
     const user: User = {
       id: randomUUID(),
-      name: name.trim(),
-      email: cleanEmail,
-      mssv: cleanMssv,
+      name,
+      email,
+      mssv,
       avatar: '',
       status: 'offline',
       role: 'student',

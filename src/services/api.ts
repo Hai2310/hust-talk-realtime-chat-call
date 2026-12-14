@@ -1,5 +1,6 @@
 import type { User, Conversation, Message, Attachment } from '../types';
 import { backendUrl } from './backend';
+import { readRegistrationErrors, type RegistrationErrors } from '../../shared/registration';
 
 export type RegisterInput = {
   name: string;
@@ -8,6 +9,16 @@ export type RegisterInput = {
   password: string;
   faculty?: string;
 };
+
+export class RegistrationError extends Error {
+  constructor(
+    message: string,
+    public readonly fields: RegistrationErrors,
+    public readonly isConflict: boolean,
+  ) {
+    super(message);
+  }
+}
 
 const TOKEN_KEY = 'hustmess_token';
 
@@ -68,6 +79,14 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, email, mssv, password }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new RegistrationError(
+        typeof data?.error === 'string' ? data.error : 'Không thể đăng ký tài khoản',
+        readRegistrationErrors(data?.fieldErrors),
+        res.status === 409,
+      );
+    }
     await readJson<{ user: User }>(res);
   },
 
