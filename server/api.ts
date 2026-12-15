@@ -32,7 +32,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
   const convOf = (req: Request) => (req as ConvRequest).conv;
 
   const findOwnMessage = (req: Request) => {
-    const message = db.messages.find((m) => m.id === String(req.params.id));
+    const message = ctx.findMessage(String(req.params.id));
     const conv = message && ctx.findConversation(message.conversationId);
     if (!message || !conv || !ctx.memberOf(conv, me(req).id)) return null;
     return { message, conv };
@@ -215,7 +215,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
     ctx.toUser(targetId, 'conversation:removed', { id: conv.id });
     if (conv.members.length === 0) {
       db.conversations = db.conversations.filter((c) => c.id !== conv.id);
-      db.messages = db.messages.filter((m) => m.conversationId !== conv.id);
+      ctx.removeMessages(conv.id);
     } else {
       if (!conv.members.some((m) => m.role === 'owner')) {
         (conv.members.find((m) => m.role === 'admin') || conv.members[0]).role = 'owner';
@@ -228,7 +228,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
 
   // ---------- messages ----------
   router.get('/conversations/:id/messages', withConv, (req, res) => {
-    const all = db.messages.filter((m) => m.conversationId === convOf(req).id);
+    const all = ctx.messagesFor(convOf(req).id);
     const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit), 10) || 40, 1), 100);
     const before = typeof req.query.before === 'string' ? all.findIndex((m) => m.id === req.query.before) : -1;
     const end = before === -1 ? all.length : before;
@@ -266,16 +266,17 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
     let forwarded = false;
 
     if (req.body.forwardOfId) {
-      const source = db.messages.find((m) => m.id === req.body.forwardOfId && !m.deletedAt);
+      const source = ctx.findMessage(req.body.forwardOfId);
       const from = source && ctx.findConversation(source.conversationId);
-      if (!source || !from || !ctx.memberOf(from, user.id)) return res.status(404).json({ error: 'not_found' });
+      if (!source || source.deletedAt || !from || !ctx.memberOf(from, user.id)) return res.status(404).json({ error: 'not_found' });
       content = source.content;
       attachments = source.attachments || [];
       forwarded = true;
     }
     if (!content && attachments.length === 0) return res.status(400).json({ error: 'empty_message' });
 
-    const replied = db.messages.find((m) => m.id === req.body.replyToId && m.conversationId === conv.id);
+    const original = ctx.findMessage(req.body.replyToId);
+    const replied = original?.conversationId === conv.id ? original : undefined;
     const type: Message['type'] = !attachments.length
       ? 'text'
       : attachments.every((a) => a.type === 'image')

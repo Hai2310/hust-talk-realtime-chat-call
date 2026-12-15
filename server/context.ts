@@ -15,6 +15,23 @@ export function createContext(io: SocketIOServer, store: Store) {
   const online = new Map<string, Set<string>>(); // userId -> socketIds
   const meetings = new Map<string, { startedAt: string; starterId: string; peers: Map<string, string>; everyone: Set<string> }>();
 
+  // Derived indexes share the stored objects, so edits/reactions stay visible.
+  const rooms = new Map<string, Message[]>();
+  const byId = new Map<string, Message>();
+  const indexMessage = (message: Message) => {
+    const list = rooms.get(message.conversationId) ?? [];
+    list.push(message);
+    rooms.set(message.conversationId, list);
+    byId.set(message.id, message);
+  };
+  db.messages.forEach(indexMessage);
+  const messagesFor = (id: string): readonly Message[] => rooms.get(id) ?? [];
+  const findMessage = (id: string) => byId.get(id);
+  const removeMessages = (id: string) => {
+    for (const message of messagesFor(id)) byId.delete(message.id);
+    rooms.delete(id);
+    db.messages = db.messages.filter(m => m.conversationId !== id);
+  };
   const findUser = (id: string) => db.users.find((u) => u.id === id);
   const findConversation = (id: string) => db.conversations.find((c) => c.id === id);
   const memberOf = (conv: StoredConversation, userId: string) => conv.members.find((m) => m.userId === userId);
@@ -43,8 +60,7 @@ export function createContext(io: SocketIOServer, store: Store) {
     const me = memberOf(conv, userId)!;
     let lastMessage: Message | undefined;
     let unreadCount = 0;
-    for (const m of db.messages) {
-      if (m.conversationId !== conv.id) continue;
+    for (const m of messagesFor(conv.id)) {
       lastMessage = m;
       if (m.senderId !== userId && m.type !== 'system' && m.createdAt > (me.lastReadAt || me.joinedAt)) {
         unreadCount++;
@@ -100,8 +116,8 @@ export function createContext(io: SocketIOServer, store: Store) {
     let changed = false;
     for (const conv of db.conversations) {
       if (!memberOf(conv, userId)) continue;
-      for (const m of db.messages) {
-        if (m.conversationId === conv.id && markDelivered(conv, m, userId)) changed = true;
+      for (const m of messagesFor(conv.id)) {
+        if (markDelivered(conv, m, userId)) changed = true;
       }
     }
     if (changed) save();
@@ -110,6 +126,7 @@ export function createContext(io: SocketIOServer, store: Store) {
   const addMessage = (conv: StoredConversation, message: Omit<Message, 'id' | 'conversationId' | 'createdAt'>) => {
     const full: Message = { ...message, id: newId('msg'), conversationId: conv.id, createdAt: now() };
     db.messages.push(full);
+    indexMessage(full);
     conv.updatedAt = full.createdAt;
     save();
     toMembers(conv, 'message:new', full);
@@ -138,6 +155,7 @@ export function createContext(io: SocketIOServer, store: Store) {
     save,
     online,
     meetings,
+    messagesFor, findMessage, removeMessages,
     findUser,
     findConversation,
     memberOf,
