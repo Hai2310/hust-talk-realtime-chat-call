@@ -7,6 +7,7 @@ import { useApp } from '../../state/store';
 import { api } from '../../services/api';
 import { callLabel, dayLabel, duration, fileSize, systemText, time } from '../../lib/format';
 import { cx, Modal, UserAvatar } from '../ui';
+import { isDelivered } from '../../../shared/receipts';
 import { VoiceMessage } from './VoiceMessage';
 import type { Conversation, Message } from '../../types';
 
@@ -186,7 +187,7 @@ function Actions({ message, mine, onReply, onEdit, onForward, onRecall }: {
 
 export function MessageList({ conv, messages, onReply, onEdit, onForward, onCallBack }: Props) {
   const { t, locale } = useLanguage();
-  const { me, usersById, typing, retry, fail, focusMessageId, setFocusMessageId } = useApp();
+  const { me, usersById, typing, retry, fail, focusMessageId, setFocusMessageId, hasMore, loadOlder } = useApp();
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
@@ -259,6 +260,11 @@ export function MessageList({ conv, messages, onReply, onEdit, onForward, onCall
       <div ref={box} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
         <div ref={content} className="mx-auto flex min-h-full w-full max-w-4xl flex-col justify-end px-3 py-4 sm:px-5">
           {messages.length === 0 && <p className="m-auto text-sm text-muted">{t('firstMessage')}</p>}
+          {hasMore[conv.id] && (
+            <button type="button" className="btn btn-outline mx-auto mb-4 !h-8 !px-3" onClick={() => loadOlder(conv.id)}>
+              {t('loadOlder')}
+            </button>
+          )}
 
           {messages.map((m, i) => {
             const prev = messages[i - 1];
@@ -396,7 +402,9 @@ export function MessageList({ conv, messages, onReply, onEdit, onForward, onCall
                                 {m.pending === 'sending'
                                   ? t('sending')
                                   : readers.length === 0
-                                    ? t('sent')
+                                    ? isDelivered(m, conv.members.map((x) => x.userId))
+                                      ? t('delivered')
+                                      : t('sent')
                                     : conv.type === 'direct'
                                       ? t('seen')
                                       : t('seenBy', { names: readers.map((r) => usersById.get(r.userId)?.name.split(' ').at(-1)).join(', ') })}

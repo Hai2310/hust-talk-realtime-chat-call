@@ -24,6 +24,7 @@ function useStore(initial: Bootstrap, onSignedOut: () => void) {
   const [notifications, setNotifications] = useState<AppNotification[]>(initial.notifications);
   const [calls, setCalls] = useState<CallRecord[]>(initial.calls);
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
+  const [hasMore, setHasMore] = useState<Record<string, boolean>>({});
   const [typing, setTyping] = useState<Record<string, string[]>>({});
   const [tab, setTab] = useState<Tab>('messages');
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -77,10 +78,29 @@ function useStore(initial: Bootstrap, onSignedOut: () => void) {
   const loadMessages = useCallback(
     async (id: string) => {
       try {
-        const { messages: history } = await api.messages(id);
+        const { messages: history, hasMore: more } = await api.messages(id);
+        setHasMore((all) => ({ ...all, [id]: more }));
         setMessages((all) => {
           const unsent = (all[id] || []).filter((m) => m.pending);
           return { ...all, [id]: [...history, ...unsent] };
+        });
+      } catch (err) {
+        fail(err);
+      }
+    },
+    [fail]
+  );
+
+  const loadOlder = useCallback(
+    async (id: string) => {
+      const first = live.current.messages[id]?.find((m) => !m.pending);
+      if (!first) return;
+      try {
+        const { messages: older, hasMore: more } = await api.messages(id, first.id);
+        setHasMore((all) => ({ ...all, [id]: more }));
+        setMessages((all) => {
+          const have = new Set((all[id] || []).map((m) => m.id));
+          return { ...all, [id]: [...older.filter((m) => !have.has(m.id)), ...(all[id] || [])] };
         });
       } catch (err) {
         fail(err);
@@ -137,6 +157,18 @@ function useStore(initial: Bootstrap, onSignedOut: () => void) {
         setConversations((list) => list.filter((c) => c.id !== id));
         setMessages(({ [id]: _gone, ...rest }) => rest);
         setActiveId((current) => (current === id ? null : current));
+      },
+      'message:delivered': ({ conversationId, messageId, userId }: { conversationId: string; messageId: string; userId: string }) => {
+        setMessages((all) => {
+          const list = all[conversationId];
+          if (!list) return all;
+          return {
+            ...all,
+            [conversationId]: list.map((m) =>
+              m.id === messageId && !m.deliveredTo?.includes(userId) ? { ...m, deliveredTo: [...(m.deliveredTo ?? []), userId] } : m
+            ),
+          };
+        });
       },
       'conversation:read': ({ conversationId, userId, at }: { conversationId: string; userId: string; at: string }) => {
         setConversations((list) =>
@@ -300,6 +332,8 @@ function useStore(initial: Bootstrap, onSignedOut: () => void) {
     setNotifications,
     calls,
     messages,
+    hasMore,
+    loadOlder,
     typing,
     tab,
     setTab,

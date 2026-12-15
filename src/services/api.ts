@@ -39,7 +39,7 @@ export const session = {
 };
 
 export class ApiError extends Error {
-  constructor(public code: string, public status: number) {
+  constructor(public code: string, public status: number, public fields: Record<string, unknown> = {}) {
     super(code);
   }
 }
@@ -57,7 +57,7 @@ async function request<T = { ok: true }>(method: string, url: string, body?: unk
     throw new ApiError('network', 0);
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.error || 'unknown', res.status);
+  if (!res.ok) throw new ApiError(data.error || 'unknown', res.status, data.fields);
   return data as T;
 }
 
@@ -87,7 +87,8 @@ export const api = {
   setRole: (id: string, userId: string, role: 'admin' | 'member') => request('PATCH', `${conv(id)}/members/${userId}`, { role }),
   removeMember: (id: string, userId: string) => request('DELETE', `${conv(id)}/members/${userId}`),
 
-  messages: (id: string) => request<{ messages: Message[] }>('GET', `${conv(id)}/messages`),
+  messages: (id: string, before?: string) =>
+    request<{ messages: Message[]; hasMore: boolean }>('GET', `${conv(id)}/messages${before ? `?before=${encodeURIComponent(before)}` : ''}`),
   markRead: (id: string) => request('POST', `${conv(id)}/read`),
   send: (
     id: string,
