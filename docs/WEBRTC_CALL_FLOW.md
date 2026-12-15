@@ -1,49 +1,21 @@
-# Luồng gọi thoại/video 1-1
+# Luồng cuộc gọi
 
-Server chỉ làm **signaling** qua Socket.IO; luồng media đi trực tiếp giữa hai trình duyệt.
+1. A gửi `call:start`; server kiểm tra B trực tuyến và không bận, rồi gửi `call:incoming`.
+2. B gửi `call:accept`; A nhận `call:accepted`, tạo offer. SDP và ICE đi qua `call:signal`.
+3. Một trong hai gửi `call:end` (hoặc mất kết nối). Server ghi lịch sử và thêm tin loại `call` vào hội thoại.
 
-```mermaid
-sequenceDiagram
-  participant A as Người gọi
-  participant S as Server
-  participant B as Người nhận
-  A->>S: call:invite
-  S->>B: call:incoming
-  B->>S: call:accept
-  S->>A: call:accepted
-  A->>S: webrtc:offer (SDP)
-  S->>B: webrtc:offer
-  B->>S: webrtc:answer (SDP)
-  S->>A: webrtc:answer
-  A-->>B: webrtc:ice-candidate (hai chiều qua server)
-  A-->>B: Media P2P
-  A->>S: call:end
-  S->>B: call:ended
-```
+Không trả lời sau 40 giây tính là cuộc gọi nhỡ.
 
-Nếu người nhận không có socket nào đang mở, server trả `call:failed { reason: 'offline' }`.
-Khi nhận `call:end`, server lưu một `CallRecord`: `completed` nếu `duration > 0`, ngược lại `missed`.
+## Media
 
-Phía client (`App.tsx`):
+Mỗi kết nối luôn có **một** transceiver âm thanh và **một** transceiver video
+([`src/services/webrtc.ts`](../src/services/webrtc.ts)). Bật/tắt camera và chia sẻ màn hình chỉ là
+`replaceTrack`, không cần thương lượng lại. Trạng thái mic/camera/màn hình gửi riêng qua `call:media`.
 
-- Người gọi tự huỷ cuộc gọi sau 45 giây không ai trả lời (ghi nhận là nhỡ).
-- Đang trong cuộc gọi mà có cuộc gọi đến sẽ tự động bị từ chối.
-- Khi người gọi huỷ, modal "cuộc gọi đến" của người nhận tự đóng (nhờ `callId` trong `call:ended`).
-- `ActiveCallModal` hiển thị trạng thái `Connecting...` và chỉ đếm giờ khi kết nối thành công; độ trễ hiển thị
-  là RTT thật từ `getStats()`.
+Không có camera thì gọi bằng tiếng; không có cả micro thì vào ở chế độ chỉ nghe. Không dùng hình giả.
 
-## `WebRTCManager` (`src/services/webrtc.ts`)
+Khi mạng chập chờn, bên tạo offer tự thử nối lại đường truyền (ICE restart) sau 3 giây, hoặc ngay khi kết nối hỏng.
 
-| Phương thức | Vai trò |
-| --- | --- |
-| `initLocalStream(video, audio, userName)` | Lấy camera/micro (720p/30fps, lọc ồn, khử vọng); nếu không có thiết bị thì tạo luồng tổng hợp bằng canvas + AudioContext |
-| `createPeerConnection()` | Tạo `RTCPeerConnection`, gắn track, nối `onIceCandidate`, `onRemoteStream`, `onConnectionStateChange` |
-| `createOffer()` / `handleOffer()` / `handleAnswer()` | Trao đổi SDP |
-| `addIceCandidate()` | Thêm ICE; ứng viên đến sớm được xếp hàng cho tới khi có remote description |
-| `toggleAudio()` / `toggleVideo()` | Bật/tắt track cục bộ |
-| `startScreenShare()` / `stopScreenShare()` | Thay track video bằng màn hình rồi khôi phục |
-| `getRoundTripTimeMs()` | RTT (ms) của cặp ICE candidate đang dùng |
-| `close()` | Dừng track, đóng kết nối, dọn bộ phân tích âm thanh |
+## NAT
 
-Cấu hình ICE: 5 STUN server của Google, `bundlePolicy: 'max-bundle'`, `rtcpMuxPolicy: 'require'`.
-Mức âm thanh cục bộ/từ xa được lấy mẫu mỗi 100ms qua `AnalyserNode` (callback `onAudioLevels`).
+Mặc định chỉ có STUN. Thêm TURN bằng `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL`.

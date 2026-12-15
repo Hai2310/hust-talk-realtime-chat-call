@@ -1,22 +1,10 @@
-# Phòng họp nhóm
+# Họp nhóm
 
-## Giao diện
+Mesh đầy đủ: mỗi người nối trực tiếp với từng người khác, tối đa **8** người.
 
-`GroupMeetingModal` mở từ một hội thoại nhóm. Component:
+- Người đầu tiên `meet:join` mở phòng; thành viên khác nhận thông báo và thấy nút **Tham gia**.
+- Người vào sau tạo offer tới những người đang có trong phòng.
+- Người cuối cùng rời đi thì phòng đóng và được ghi vào lịch sử cuộc gọi.
+- Bị xóa khỏi nhóm thì bị đưa ra khỏi phòng (`meet:removed`).
 
-- Lấy danh sách thành viên từ `conversation.members` và ghép với `allUsers`.
-- Hiển thị lưới người tham gia, người đang nói (`activeSpeakerId`), đồng hồ thời lượng.
-- Có nút bật/tắt mic, camera, chia sẻ màn hình và rời phòng; video cục bộ lấy từ `getUserMedia`.
-
-## Signaling phía server
-
-Server đã hỗ trợ sẵn các sự kiện cho họp nhiều người (xem [SOCKET_EVENTS.md](SOCKET_EVENTS.md)):
-
-- `group-room:join` / `group-room:leave` → thông báo `group-room:user-joined` / `group-room:user-left`.
-- `group-room:signal` → chuyển tín hiệu WebRTC tới một `socketId` cụ thể (mô hình mesh).
-- `group-room:media-state` → thông báo trạng thái mic/camera/chia sẻ màn hình.
-
-> [!NOTE]
-> Hiện `GroupMeetingModal` chủ yếu là giao diện cục bộ và chưa dùng các sự kiện `group-room:*`
-> để dựng kết nối mesh thực sự giữa các thành viên. Đây là hướng mở rộng được ghi trong
-> [ROADMAP.md](ROADMAP.md).
+Mesh tốn băng thông theo số người; muốn lớp đông hơn cần SFU (mediasoup, LiveKit).

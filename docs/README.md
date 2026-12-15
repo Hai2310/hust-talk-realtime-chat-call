@@ -6,7 +6,7 @@
 | [DATA_MODEL.md](DATA_MODEL.md) | Mô hình dữ liệu |
 | [API.md](API.md) | Tham chiếu REST API |
 | [SOCKET_EVENTS.md](SOCKET_EVENTS.md) | Sự kiện Socket.IO |
-| [WEBRTC_CALL_FLOW.md](WEBRTC_CALL_FLOW.md) | Luồng gọi 1-1 và `WebRTCManager` |
+| [WEBRTC_CALL_FLOW.md](WEBRTC_CALL_FLOW.md) | Luồng gọi 1-1 và xử lý media |
 | [GROUP_MEETING.md](GROUP_MEETING.md) | Phòng họp nhóm |
 | [I18N.md](I18N.md) | Đa ngôn ngữ |
 | [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) | Màu sắc, phông chữ, UI |

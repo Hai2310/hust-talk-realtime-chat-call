@@ -4,6 +4,18 @@
 
 ## [Chưa phát hành]
 
+### Thay đổi lớn
+- Giao diện mới "Cổng Parabol" (sáng, trắng và đỏ), dùng được trên điện thoại.
+- Server tách thành `server/`; dữ liệu lưu bền trong `data/db.json`.
+- Đăng nhập có mật khẩu và token phiên; bỏ header `x-user-id` và CORS `*`.
+- Họp nhóm là WebRTC thật; bỏ camera giả, đăng nhập Google giả, "quên mật khẩu" giả, sticker và tab Nhóm riêng
+  (nay là bộ lọc).
+
+### Thêm
+- Sửa, thu hồi, chuyển tiếp, đã xem, nhắc tên, tìm trong tin nhắn, quản lý nhóm, thông báo, đổi mật khẩu.
+- Biến `DATA_DIR`, `UPLOADS_DIR`, `SEED_DEMO`, `STUN_URL`, `TURN_*`.
+- Đăng nhập Google qua Firebase Authentication (`FIREBASE_*`).
+
 ### Thêm
 - Dịch vụ client: Socket.IO singleton, `WebRTCManager`, hiệu ứng âm thanh Web Audio.
 - Đa ngôn ngữ vi/en với `LanguageProvider`.

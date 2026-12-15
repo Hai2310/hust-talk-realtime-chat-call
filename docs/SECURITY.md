@@ -1,18 +1,19 @@
-# Bảo mật & giới hạn hiện tại
+# Bảo mật
 
-HustMess hiện là bản **demo/giáo dục**. Không triển khai công khai với dữ liệu thật trước khi xử lý các mục dưới đây.
+## Đã có
 
-| Vấn đề | Hiện trạng | Hướng khắc phục |
-| --- | --- | --- |
-| Xác thực | Token `jwt-token-<id>` / `google-jwt-<id>` chỉ minh hoạ, không được kiểm tra | Dùng JWT ký bằng secret, kiểm tra ở middleware và ở `io.use` |
-| Danh tính người dùng | Client tự khai báo qua header `x-user-id` (dự phòng: biến toàn cục `currentActiveUserId`), không có xác thực | Gắn user vào từng request/socket từ token đã ký |
-| Đăng nhập Google | `AuthPage` chỉ mở URL OAuth; server tin `email` do client gửi tại `/api/auth/google` | Xác minh ID token Google phía server |
-| Đăng nhập email | Không có mật khẩu; email lạ rơi về user đầu tiên | Thêm mật khẩu/OTP, trả `401` khi sai |
-| CORS Socket.IO | `origin: '*'` | Giới hạn theo domain triển khai |
-| Upload | Giới hạn 50MB nhưng không lọc loại tệp; phục vụ tĩnh | Whitelist MIME, quét virus, đặt `Content-Disposition` |
-| Phân quyền hội thoại | Ai cũng đọc/gửi vào hội thoại biết `id` | Kiểm tra thành viên trước khi đọc/ghi/join phòng |
-| Lưu trữ | Trong bộ nhớ, mất khi khởi động lại | Dùng cơ sở dữ liệu |
-| Tín hiệu WebRTC | Chuyển tiếp tới mọi socket của `targetUserId` mà không kiểm tra quan hệ | Chỉ cho phép khi đang trong cuộc gọi hợp lệ |
+- Mật khẩu băm scrypt; token phiên ngẫu nhiên, chỉ lưu bản băm SHA-256.
+- REST và socket đều xác thực bằng token; kiểm tra thành viên trước khi đọc, ghi, gọi.
+- Tệp tải lên được đổi tên, phục vụ kèm `nosniff` và CSP `sandbox`.
+- Đổi mật khẩu đăng xuất các thiết bị khác.
+- ID token Firebase được kiểm tra chữ ký và dự án. Đăng nhập Google vào email đã đăng ký bằng mật khẩu
+  (chưa xác minh) sẽ xóa mật khẩu đó và các phiên cũ.
 
-> [!WARNING]
-> Không đưa khoá bí mật vào repo. `.env*` đã được `.gitignore` (trừ `.env.example`).
+## Còn thiếu trước khi mở công khai
+
+- Giới hạn đăng ký (đăng nhập đã giới hạn 8 lần sai mỗi 10 phút theo địa chỉ và tài khoản; sau reverse proxy cần `trust proxy`).
+- Xác minh email; ai cũng đăng ký được với MSSV bất kỳ chưa dùng.
+- Phiên không hết hạn.
+- Tệp trong `/uploads` ai có link đều tải được.
+- HTTPS (đặt sau reverse proxy) và sao lưu `data/`, `uploads/`.
+- Đặt `SEED_DEMO=false`, nếu không tài khoản mẫu mật khẩu `123456` sẽ tồn tại.

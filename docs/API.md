@@ -1,45 +1,30 @@
 # REST API
 
-Mọi endpoint nằm dưới `/api`, nhận/trả JSON (trừ upload dùng `multipart/form-data`).
-Người dùng hiện tại được xác định bằng header `x-user-id` (do client gửi); nếu thiếu hoặc không hợp lệ,
-server dùng biến toàn cục `currentActiveUserId` làm dự phòng.
+Trừ `health`, `config`, `auth/login|register|google`, mọi route cần header `Authorization: Bearer <token>`.
+Lỗi trả về `{ "error": "<mã>" }`. Người không phải thành viên nhận `404`.
 
-## Xác thực
-
-| Method | Đường dẫn | Body | Mô tả |
-| --- | --- | --- | --- |
-| GET | `/api/auth/me` | — | Người dùng đang hoạt động |
-| POST | `/api/auth/login` | `{ email }` | Đăng nhập; email lạ rơi về user đầu tiên |
-| POST | `/api/auth/google` | `{ email, name?, avatar? }` | Đăng nhập/tạo tài khoản từ hồ sơ Google (`400` nếu thiếu email) |
-| POST | `/api/auth/register` | `{ name, mssv, email?, faculty?, id? }` | Đăng ký; `400` nếu thiếu tên hoặc MSSV |
-| POST | `/api/auth/switch-demo` | `{ userId }` | Chuyển nhanh sang user mẫu (`404` nếu không có) |
-
-## Người dùng & danh bạ
-
-| Method | Đường dẫn | Body | Mô tả |
-| --- | --- | --- | --- |
-| GET | `/api/users` | — | Danh sách toàn bộ người dùng |
-| PUT | `/api/users/profile` | `{ name?, bio?, statusMessage?, status?, faculty? }` | Cập nhật hồ sơ, phát `presence:update` |
-| POST | `/api/contacts/add` | `{ userId }` | Thêm liên hệ (`404` nếu không tồn tại) |
-
-## Hội thoại & tin nhắn
-
-| Method | Đường dẫn | Body | Mô tả |
-| --- | --- | --- | --- |
-| GET | `/api/conversations?userId=` | — | Hội thoại của user, kèm `lastMessage`, `otherUser` |
-| POST | `/api/conversations/direct` | `{ targetUserId }` | Tạo hoặc lấy hội thoại 1-1 |
-| POST | `/api/conversations/group` | `{ name?, description?, memberIds? }` | Tạo nhóm, gửi tin hệ thống chào mừng |
-| GET | `/api/conversations/:id/messages` | — | Toàn bộ tin nhắn của hội thoại |
-| POST | `/api/conversations/:id/messages` | `{ content, type?, attachments?, replyTo? }` | Gửi tin, phát `message:new` |
-| POST | `/api/messages/:id/reaction` | `{ emoji }` | Bật/tắt reaction |
-| POST | `/api/messages/:id/pin` | — | Bật/tắt ghim |
-| DELETE | `/api/messages/:id` | — | Xóa tin nhắn |
-
-## Tệp & cuộc gọi
-
-| Method | Đường dẫn | Body | Mô tả |
-| --- | --- | --- | --- |
-| POST | `/api/upload` | form-data field `file` (≤ 50MB) | Trả về `attachment`; tệp phục vụ tại `/uploads/<tên>` |
-| GET | `/api/calls/history` | — | Lịch sử cuộc gọi kèm `caller`, `receiver` |
-
-Các lỗi trả dạng `{ "error": "<thông điệp>" }` với mã `400` hoặc `404`.
+| Method | Đường dẫn | Việc |
+| --- | --- | --- |
+| GET | `/api/health`, `/api/config` | Tình trạng; ICE server, cấu hình Firebase, có tài khoản mẫu không |
+| POST | `/api/auth/login` | `{ identifier, password }` (email hoặc MSSV) |
+| POST | `/api/auth/register` | `{ name, mssv, email, password, faculty }` |
+| POST | `/api/auth/google` | `{ credential }`: ID token của Firebase |
+| POST | `/api/auth/logout` | Hủy phiên |
+| GET | `/api/bootstrap` | Tôi, người dùng, hội thoại, thông báo, cuộc gọi |
+| PATCH | `/api/me` | Hồ sơ và tùy chọn |
+| POST | `/api/me/password` | Đổi mật khẩu, đăng xuất các thiết bị khác |
+| POST | `/api/notifications/read` | Đánh dấu đã đọc |
+| POST | `/api/conversations/direct`, `/group` | Mở chat riêng, tạo nhóm |
+| PATCH | `/api/conversations/:id` | Tên, mô tả, ảnh (trưởng/phó nhóm) |
+| PATCH | `/api/conversations/:id/prefs` | `pinned`, `muted` của riêng tôi |
+| POST | `/api/conversations/:id/members` | Thêm thành viên |
+| PATCH | `/api/conversations/:id/members/:userId` | Đổi vai trò (chỉ trưởng nhóm) |
+| DELETE | `/api/conversations/:id/members/:userId` | Xóa thành viên hoặc tự rời |
+| GET | `/api/conversations/:id/messages` | Lịch sử |
+| POST | `/api/conversations/:id/messages` | `content`, `attachments`, `replyToId`, `forwardOfId`, `clientId`, `type` |
+| POST | `/api/conversations/:id/read` | Đã xem |
+| PATCH | `/api/messages/:id` | Sửa tin chữ của mình |
+| DELETE | `/api/messages/:id` | Thu hồi tin của mình |
+| POST | `/api/messages/:id/reaction`, `/pin` | Cảm xúc, ghim |
+| GET | `/api/search?q=` | Tìm tin nhắn (từ 2 ký tự, tối đa 30 kết quả) |
+| POST | `/api/upload` | multipart `file`, tối đa 25MB |
