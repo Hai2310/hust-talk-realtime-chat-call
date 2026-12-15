@@ -16,3 +16,7 @@ uploads/
 
 # Cache của TypeScript
 *.tsbuildinfo
+
+# Local database
+data/
+data-public/
