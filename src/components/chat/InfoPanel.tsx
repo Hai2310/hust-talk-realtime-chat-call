@@ -1,267 +1,317 @@
-import React, { useState } from 'react';
-import { Conversation, Message, User } from '../../types';
+import { useRef, useState } from 'react';
+import { Bell, BellOff, Camera, FileText, LogOut, MoreHorizontal, Pencil, Pin, PinOff, UserPlus, X } from 'lucide-react';
 import { useLanguage } from '../../i18n/LanguageContext';
-import {
-  X,
-  Users,
-  Image as ImageIcon,
-  FileText,
-  Pin,
-  BellOff,
-  Bell,
-  ShieldCheck,
-  UserPlus,
-  Download,
-  ExternalLink,
-} from 'lucide-react';
+import { useApp } from '../../state/store';
+import { api } from '../../services/api';
+import { conversationTitle, fileSize, partnerId } from '../../lib/format';
+import { cx, Modal, UserAvatar } from '../ui';
+import { ConversationAvatar } from './ConversationList';
+import { PeoplePicker } from '../modals';
+import type { Conversation, ConversationMember, Message } from '../../types';
 
-interface InfoPanelProps {
-  conversation: Conversation;
-  messages: Message[];
-  allUsers: User[];
-  onClose: () => void;
-  onlineUserIds: Set<string>;
-}
+type Section = 'members' | 'media' | 'files' | 'pins';
 
-export const InfoPanel: React.FC<InfoPanelProps> = ({
-  conversation,
-  messages,
-  allUsers,
-  onClose,
-  onlineUserIds,
-}) => {
+export function InfoPanel({ conv, messages, onClose }: { conv: Conversation; messages: Message[]; onClose: () => void }) {
   const { t } = useLanguage();
-  const [activeTab, setActiveTab] = useState<'members' | 'media' | 'files' | 'pins'>('members');
-  const [isMuted, setIsMuted] = useState(conversation.isMuted || false);
+  const { me, usersById, users, fail, setFocusMessageId, openDirect } = useApp();
+  const group = conv.type === 'group';
+  const [section, setSection] = useState<Section>(group ? 'members' : 'media');
+  const [dialog, setDialog] = useState<null | 'edit' | 'add' | 'leave' | { remove: string }>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const photo = useRef<HTMLInputElement>(null);
 
-  // Extract shared media
-  const mediaList = messages.flatMap(
-    (m) => m.attachments?.filter((a) => a.type === 'image' || a.type === 'video') || []
+  const myRole = conv.members.find((m) => m.userId === me.id)?.role;
+  const manager = group && myRole !== 'member';
+  const partner = group ? undefined : usersById.get(partnerId(conv, me.id) || '');
+
+  const attachments = messages.flatMap((m) => (m.type === 'audio' ? [] : m.attachments || [])).reverse();
+  const media = attachments.filter((a) => a.type === 'image' || a.type === 'video');
+  const files = attachments.filter((a) => a.type === 'file' || a.type === 'audio');
+  const pins = messages.filter((m) => m.isPinned).reverse();
+
+  const changePhoto = async (file?: File) => {
+    if (!file) return;
+    try {
+      const uploaded = await api.upload(file, file.name);
+      await api.updateGroup(conv.id, { avatar: uploaded.url });
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const close = () => {
+    setDialog(null);
+    setPicked([]);
+  };
+
+  const sections: Section[] = group ? ['members', 'media', 'files', 'pins'] : ['media', 'files', 'pins'];
+  const emptyText = 'px-4 py-8 text-center text-[13px] text-muted';
+
+  const quick = (icon: React.ReactNode, label: string, onClick: () => void) => (
+    <button type="button" onClick={onClick} className="flex w-20 flex-col items-center gap-1 text-xs text-muted">
+      <span className="flex size-10 items-center justify-center rounded-full bg-fill text-ink hover:bg-red-tint hover:text-red">{icon}</span>
+      <span className="text-center leading-tight">{label}</span>
+    </button>
   );
 
-  // Extract shared files
-  const fileList = messages.flatMap(
-    (m) => m.attachments?.filter((a) => a.type !== 'image' && a.type !== 'video' && a.type !== 'audio') || []
-  );
-
-  // Extract pinned messages
-  const pinnedMessages = messages.filter((m) => m.isPinned);
-
-  // Group members details
-  const members = conversation.members.map((m) => {
-    const user = allUsers.find((u) => u.id === m.userId);
-    return {
-      ...m,
-      user,
-      isOnline: onlineUserIds.has(m.userId),
-    };
-  });
+  const roleActions = (member: ConversationMember) => {
+    const canRemove = manager && member.userId !== me.id && member.role !== 'owner';
+    if (!canRemove) return null;
+    return (
+      <div className="relative">
+        <button type="button" className="icon-btn !size-8" onClick={() => setMenuFor(menuFor === member.userId ? null : member.userId)} aria-label={t('more')} aria-expanded={menuFor === member.userId}>
+          <MoreHorizontal className="size-4" />
+        </button>
+        {menuFor === member.userId && (
+          <div className="menu absolute right-0 w-52" onMouseLeave={() => setMenuFor(null)}>
+            {myRole === 'owner' && (
+              <button
+                type="button"
+                className="menu-item"
+                onClick={() => {
+                  api.setRole(conv.id, member.userId, member.role === 'admin' ? 'member' : 'admin').catch(fail);
+                  setMenuFor(null);
+                }}
+              >
+                {member.role === 'admin' ? t('revokeAdmin') : t('makeAdmin')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="menu-item text-red"
+              onClick={() => {
+                setDialog({ remove: member.userId });
+                setMenuFor(null);
+              }}
+            >
+              {t('removeMember')}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <div className="w-80 bg-white border-l border-[#E6E8ED] flex flex-col h-full select-none flex-shrink-0 animate-in slide-in-from-right duration-200">
-      {/* Header */}
-      <div className="p-4 border-b border-[#E6E8ED] flex items-center justify-between">
-        <h2 className="text-sm font-bold text-[#18202B]">
-          {t('conversationInfo')}
-        </h2>
-        <button
-          onClick={onClose}
-          className="p-1.5 rounded-lg text-[#667085] hover:text-[#B5121B] hover:bg-[#FFF0F1] transition-colors"
-        >
-          <X className="w-4 h-4" />
+    <aside className="flex flex-col border-line bg-white max-[1199px]:fixed max-[1199px]:inset-y-0 max-[1199px]:right-0 max-[1199px]:z-30 max-[1199px]:w-full max-[1199px]:max-w-sm max-[1199px]:shadow-pop min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-l">
+      <header className="flex h-16 shrink-0 items-center justify-between border-b border-line pr-2 pl-4">
+        <h2 className="font-semibold">{t('info')}</h2>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label={t('close')}>
+          <X className="size-5" />
         </button>
-      </div>
+      </header>
 
-      {/* Main Profile Header */}
-      <div className="p-4 flex flex-col items-center text-center border-b border-[#E6E8ED]/60 bg-[#F7F8FA]/50">
-        <img
-          src={
-            conversation.avatar ||
-            'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=150&auto=format&fit=crop&q=80'
-          }
-          alt={conversation.name}
-          className="w-16 h-16 rounded-full object-cover border-2 border-white shadow-sm mb-2"
-        />
-        <h3 className="text-sm font-bold text-[#18202B] truncate max-w-full">
-          {conversation.name}
-        </h3>
-        <p className="text-[11px] text-[#667085] mt-0.5 max-w-[220px]">
-          {conversation.description || (conversation.type === 'group' ? 'Nhóm sinh viên Bách Khoa' : 'HUST Messenger')}
-        </p>
-
-        {/* Quick actions: Mute toggle */}
-        <div className="flex items-center gap-2 mt-3">
-          <button
-            onClick={() => setIsMuted(!isMuted)}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
-              isMuted
-                ? 'bg-amber-50 text-amber-700 border-amber-200'
-                : 'bg-white text-[#667085] border-[#E6E8ED] hover:bg-gray-50'
-            }`}
-          >
-            {isMuted ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
-            <span>{isMuted ? t('notificationsMuted') : t('muteNotifications')}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Sub-tabs: Members / Media / Files / Pinned */}
-      <div className="flex border-b border-[#E6E8ED] text-xs font-semibold px-2 bg-white">
-        <button
-          onClick={() => setActiveTab('members')}
-          className={`flex-1 py-2.5 text-center border-b-2 transition-all ${
-            activeTab === 'members'
-              ? 'border-[#B5121B] text-[#B5121B]'
-              : 'border-transparent text-[#667085] hover:text-[#18202B]'
-          }`}
-        >
-          {t('members')} ({members.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('media')}
-          className={`flex-1 py-2.5 text-center border-b-2 transition-all ${
-            activeTab === 'media'
-              ? 'border-[#B5121B] text-[#B5121B]'
-              : 'border-transparent text-[#667085] hover:text-[#18202B]'
-          }`}
-        >
-          Media ({mediaList.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('files')}
-          className={`flex-1 py-2.5 text-center border-b-2 transition-all ${
-            activeTab === 'files'
-              ? 'border-[#B5121B] text-[#B5121B]'
-              : 'border-transparent text-[#667085] hover:text-[#18202B]'
-          }`}
-        >
-          Files ({fileList.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('pins')}
-          className={`flex-1 py-2.5 text-center border-b-2 transition-all ${
-            activeTab === 'pins'
-              ? 'border-[#B5121B] text-[#B5121B]'
-              : 'border-transparent text-[#667085] hover:text-[#18202B]'
-          }`}
-        >
-          {t('pinned')} ({pinnedMessages.length})
-        </button>
-      </div>
-
-      {/* Tab Contents */}
-      <div className="flex-1 overflow-y-auto p-3">
-        {activeTab === 'members' && (
-          <div className="space-y-2">
-            {members.map((m) => (
-              <div
-                key={m.userId}
-                className="flex items-center justify-between p-2 rounded-xl hover:bg-[#F7F8FA] transition-colors"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="relative">
-                    <img
-                      src={
-                        m.user?.avatar ||
-                        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'
-                      }
-                      alt={m.user?.name || 'Member'}
-                      className="w-9 h-9 rounded-full object-cover border border-[#E6E8ED]"
-                    />
-                    {m.isOnline && (
-                      <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#16A34A] border-2 border-white" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <p className="text-xs font-semibold text-[#18202B] truncate">
-                        {m.user?.name || 'Student'}
-                      </p>
-                      {m.role === 'owner' && (
-                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-[#FFF0F1] text-[#B5121B] border border-[#B5121B]/30">
-                          {t('groupAdmin')}
-                        </span>
-                      )}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="flex flex-col items-center px-4 pt-5 pb-4 text-center">
+          <div className="relative">
+            <ConversationAvatar conv={conv} size={80} />
+            {manager && (
+              <>
+                <input ref={photo} type="file" accept="image/*" hidden onChange={(e) => changePhoto(e.target.files?.[0])} />
+                <button type="button" onClick={() => photo.current?.click()} aria-label={t('changePhoto')} title={t('changePhoto')} className="absolute -right-1 -bottom-1 flex size-8 items-center justify-center rounded-full bg-white text-red shadow-pop">
+                  <Camera className="size-4" />
+                </button>
+              </>
+            )}
+          </div>
+          <p className="mt-3 text-lg font-bold">{conversationTitle(conv, me.id, usersById)}</p>
+          <p className="text-[13px] text-muted">{group ? conv.description : partner?.statusMessage}</p>
+          {partner && (
+            <dl className="mt-3 w-full text-left text-[13px]">
+              {([[t('mssv'), partner.mssv], [t('faculty'), partner.faculty], [t('email'), partner.email], [t('bio'), partner.bio]] as const).map(
+                ([label, value]) =>
+                  value && (
+                    <div key={label} className="flex justify-between gap-4 py-1">
+                      <dt className="shrink-0 text-muted">{label}</dt>
+                      <dd className="min-w-0 text-right break-words">{value}</dd>
                     </div>
-                    <p className="text-[10px] text-[#667085] truncate">
-                      {m.user?.mssv ? `MSSV: ${m.user.mssv}` : m.user?.faculty}
-                    </p>
-                  </div>
-                </div>
-              </div>
+                  )
+              )}
+            </dl>
+          )}
+          <div className="mt-4 flex justify-center gap-1">
+            {quick(conv.muted ? <BellOff className="size-4.5" /> : <Bell className="size-4.5" />, conv.muted ? t('unmute') : t('mute'), () => api.setPrefs(conv.id, { muted: !conv.muted }).catch(fail))}
+            {quick(conv.pinned ? <PinOff className="size-4.5" /> : <Pin className="size-4.5" />, conv.pinned ? t('unpinChat') : t('pinChat'), () => api.setPrefs(conv.id, { pinned: !conv.pinned }).catch(fail))}
+            {manager &&
+              quick(<Pencil className="size-4.5" />, t('editGroup'), () => {
+                setName(conv.name);
+                setDescription(conv.description || '');
+                setDialog('edit');
+              })}
+          </div>
+        </div>
+
+        <div className="sticky top-0 z-10 bg-white px-3 py-2">
+          <div className="seg">
+            {sections.map((s) => (
+              <button key={s} type="button" aria-pressed={section === s} onClick={() => setSection(s)} className="!px-1">
+                {t(s)}
+              </button>
             ))}
           </div>
-        )}
+        </div>
 
-        {activeTab === 'media' && (
-          <div>
-            {mediaList.length === 0 ? (
-              <p className="text-center text-xs text-[#667085] py-8">{t('noMediaYet')}</p>
-            ) : (
-              <div className="grid grid-cols-3 gap-2">
-                {mediaList.map((item) => (
-                  <a
-                    key={item.id}
-                    href={item.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="aspect-square rounded-xl overflow-hidden border border-[#E6E8ED] hover:opacity-80 transition-opacity"
-                  >
-                    <img src={item.url} alt={item.name} className="w-full h-full object-cover" />
-                  </a>
-                ))}
-              </div>
+        {section === 'members' && (
+          <ul className="pb-3">
+            {manager && (
+              <li>
+                <button type="button" className="flex w-full items-center gap-3 px-4 py-2 text-sm font-semibold text-red hover:bg-wash" onClick={() => setDialog('add')}>
+                  <span className="flex size-9 items-center justify-center rounded-full bg-red-tint">
+                    <UserPlus className="size-4" />
+                  </span>
+                  {t('addMembers')}
+                </button>
+              </li>
             )}
-          </div>
+            {conv.members.map((m) => {
+              const user = usersById.get(m.userId);
+              return (
+                <li key={m.userId} className="flex items-center gap-3 px-4 py-1.5">
+                  <button type="button" disabled={m.userId === me.id} onClick={() => openDirect(m.userId)} className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:!opacity-100">
+                    <UserAvatar user={user} size={36} presence />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-semibold">
+                        {user?.name} {m.userId === me.id && <span className="font-normal text-muted">({t('you')})</span>}
+                      </span>
+                      <span className={cx('block truncate text-xs', m.role === 'member' ? 'text-muted' : 'font-medium text-red')}>
+                        {m.role === 'member' ? user?.mssv : t(m.role)}
+                      </span>
+                    </span>
+                  </button>
+                  {roleActions(m)}
+                </li>
+              );
+            })}
+            <li className="mt-2 border-t border-line pt-2">
+              <button type="button" className="flex w-full items-center gap-3 px-4 py-2 text-sm font-semibold text-red hover:bg-wash" onClick={() => setDialog('leave')}>
+                <LogOut className="ml-2 size-4" /> <span className="ml-1">{t('leaveGroup')}</span>
+              </button>
+            </li>
+          </ul>
         )}
 
-        {activeTab === 'files' && (
-          <div className="space-y-2">
-            {fileList.length === 0 ? (
-              <p className="text-center text-xs text-[#667085] py-8">{t('noFilesYet')}</p>
-            ) : (
-              fileList.map((item) => (
-                <a
-                  key={item.id}
-                  href={item.url}
-                  download={item.name}
-                  className="flex items-center gap-2.5 p-2 rounded-xl bg-[#F7F8FA] hover:bg-[#E6E8ED] transition-colors"
-                >
-                  <FileText className="w-6 h-6 text-[#B5121B] flex-shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-semibold text-[#18202B] truncate">{item.name}</p>
-                    <p className="text-[10px] text-[#667085]">
-                      {(item.size / 1024).toFixed(1)} KB
-                    </p>
-                  </div>
-                  <Download className="w-4 h-4 text-[#667085]" />
+        {section === 'media' &&
+          (media.length === 0 ? (
+            <p className={emptyText}>{t('noMedia')}</p>
+          ) : (
+            <div className="grid grid-cols-3 gap-0.5 px-3 pb-3">
+              {media.map((a) => (
+                <a key={a.id} href={a.url} target="_blank" rel="noreferrer" className="aspect-square overflow-hidden rounded-lg bg-fill">
+                  {a.type === 'image' ? <img src={a.url} alt={a.name} className="size-full object-cover" /> : <video src={a.url} className="size-full object-cover" preload="metadata" />}
                 </a>
-              ))
-            )}
-          </div>
-        )}
+              ))}
+            </div>
+          ))}
 
-        {activeTab === 'pins' && (
-          <div className="space-y-2">
-            {pinnedMessages.length === 0 ? (
-              <p className="text-center text-xs text-[#667085] py-8">{t('noPinnedYet')}</p>
-            ) : (
-              pinnedMessages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className="p-2.5 rounded-xl bg-[#FFF0F1] border border-[#B5121B]/20 text-xs"
-                >
-                  <div className="flex items-center justify-between text-[10px] text-[#B5121B] font-bold mb-1">
-                    <span>{msg.senderName}</span>
-                    <Pin className="w-3 h-3 rotate-45" />
-                  </div>
-                  <p className="text-[#18202B]">{msg.content}</p>
-                </div>
-              ))
-            )}
-          </div>
-        )}
+        {section === 'files' &&
+          (files.length === 0 ? (
+            <p className={emptyText}>{t('noFiles')}</p>
+          ) : (
+            <ul className="pb-3">
+              {files.map((a) => (
+                <li key={a.id}>
+                  <a href={a.url} download={a.name} className="flex items-center gap-3 px-4 py-2 hover:bg-wash">
+                    <FileText className="size-5 shrink-0 text-red" />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium">{a.name}</span>
+                      <span className="block text-xs text-muted">{fileSize(a.size)}</span>
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ))}
+
+        {section === 'pins' &&
+          (pins.length === 0 ? (
+            <p className={emptyText}>{t('noPins')}</p>
+          ) : (
+            <ul className="space-y-2 px-3 pb-3">
+              {pins.map((m) => (
+                <li key={m.id} className="flex items-start gap-1 rounded-xl bg-wash">
+                  <button type="button" className="min-w-0 flex-1 p-3 text-left" onClick={() => setFocusMessageId(m.id)}>
+                    <span className="block text-xs font-semibold text-red">{usersById.get(m.senderId)?.name}</span>
+                    <span className="line-clamp-4 text-sm break-words">{m.content || m.attachments?.[0]?.name}</span>
+                  </button>
+                  <button type="button" className="icon-btn !size-8" onClick={() => api.pinMessage(m.id).catch(fail)} aria-label={t('unpin')} title={t('unpin')}>
+                    <PinOff className="size-4" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ))}
       </div>
-    </div>
+
+      {dialog === 'edit' && (
+        <Modal title={t('editGroup')} onClose={close}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              api.updateGroup(conv.id, { name, description }).catch(fail);
+              close();
+            }}
+          >
+            <label className="label" htmlFor="g-name">{t('groupName')}</label>
+            <input id="g-name" className="field" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
+            <label className="label mt-4" htmlFor="g-desc">{t('groupDesc')}</label>
+            <input id="g-desc" className="field" maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} />
+            <button className="btn btn-primary mt-5 w-full">{t('save')}</button>
+          </form>
+        </Modal>
+      )}
+
+      {dialog === 'add' && (
+        <Modal
+          title={t('addMembers')}
+          onClose={close}
+          footer={
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!picked.length}
+              onClick={() => {
+                api.addMembers(conv.id, picked).catch(fail);
+                close();
+              }}
+            >
+              {t('addMembers')}
+            </button>
+          }
+        >
+          <PeoplePicker
+            people={users.filter((u) => !conv.members.some((m) => m.userId === u.id))}
+            selected={picked}
+            onToggle={(id) => setPicked(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id])}
+          />
+        </Modal>
+      )}
+
+      {(dialog === 'leave' || (dialog && typeof dialog === 'object')) && (
+        <Modal
+          title={dialog === 'leave' ? t('leaveGroup') : t('removeMember')}
+          onClose={close}
+          footer={
+            <>
+              <button type="button" className="btn btn-soft" onClick={close}>{t('cancel')}</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  api.removeMember(conv.id, dialog === 'leave' ? me.id : dialog.remove).catch(fail);
+                  close();
+                }}
+              >
+                {dialog === 'leave' ? t('leaveGroup') : t('removeMember')}
+              </button>
+            </>
+          }
+        >
+          <p>{dialog === 'leave' ? t('leaveConfirm') : t('removeConfirm', { name: usersById.get(dialog.remove)?.name || '' })}</p>
+        </Modal>
+      )}
+    </aside>
   );
-};
+}

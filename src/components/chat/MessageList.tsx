@@ -1,424 +1,485 @@
-import React, { useRef, useEffect, useState } from 'react';
-import { Message, User } from '../../types';
-import { useLanguage } from '../../i18n/LanguageContext';
-import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  Check,
-  CheckCheck,
-  Smile,
-  Reply,
-  Pin,
-  MoreVertical,
-  Download,
-  FileText,
-  Phone,
-  Video,
-  Clock,
-  Trash2,
-  Copy,
-  ArrowDown,
+  ArrowDown, Copy, Download, FileText, Forward, MoreHorizontal, Pencil, Phone, PhoneMissed, Pin, PinOff, Reply, SmilePlus, Undo2, Users, Video,
 } from 'lucide-react';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { useApp } from '../../state/store';
+import { api } from '../../services/api';
+import { callLabel, dayLabel, duration, fileSize, systemText, time } from '../../lib/format';
+import { cx, Modal, UserAvatar } from '../ui';
+import { VoiceMessage } from './VoiceMessage';
+import type { Conversation, Message } from '../../types';
 
-interface MessageListProps {
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+const GROUP_GAP_MS = 5 * 60_000;
+
+interface Props {
+  conv: Conversation;
   messages: Message[];
-  currentUser: User | null;
-  onReplyMessage: (msg: Message) => void;
-  onToggleReaction: (msgId: string, emoji: string) => void;
-  onTogglePin: (msgId: string) => void;
-  onDeleteMessage: (msgId: string) => void;
-  isGroup?: boolean;
+  onReply: (m: Message) => void;
+  onEdit: (m: Message) => void;
+  onForward: (m: Message) => void;
+  onCallBack: (kind: 'audio' | 'video') => void;
 }
 
-const COMMON_EMOJIS = ['👍', '❤️', '🔥', '🎉', '😂', '👏'];
+function RichText({ text, mine }: { text: string; mine: boolean }) {
+  return (
+    <p className="break-words whitespace-pre-wrap [overflow-wrap:anywhere]">
+      {text.split(/(https?:\/\/[^\s]+)/g).map((part, i) =>
+        i % 2 ? (
+          <a key={i} href={part} target="_blank" rel="noreferrer noopener" className={cx('underline', !mine && 'text-red')}>
+            {part}
+          </a>
+        ) : (
+          part
+        )
+      )}
+    </p>
+  );
+}
 
-export const MessageList: React.FC<MessageListProps> = ({
-  messages,
-  currentUser,
-  onReplyMessage,
-  onToggleReaction,
-  onTogglePin,
-  onDeleteMessage,
-  isGroup = false,
-}) => {
+function Attachments({ message, mine, onImage }: { message: Message; mine: boolean; onImage: (url: string) => void }) {
   const { t } = useLanguage();
-  const listContainerRef = useRef<HTMLDivElement | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
-  const [hoveredMsgId, setHoveredMsgId] = useState<string | null>(null);
-  const [activeReactionPickerId, setActiveReactionPickerId] = useState<string | null>(null);
-  const [showScrollBottomButton, setShowScrollBottomButton] = useState(false);
+  const list = message.attachments || [];
+  if (message.type === 'audio') return <VoiceMessage url={list[0].url} length={list[0].duration} mine={mine} />;
+  const images = list.filter((a) => a.type === 'image');
+  return (
+    <div className="flex flex-col gap-1">
+      {images.length > 0 && (
+        <div className={cx('grid gap-1', images.length > 1 && 'grid-cols-2')}>
+          {images.map((a) => (
+            <button key={a.id} type="button" onClick={() => onImage(a.url)} className="overflow-hidden rounded-2xl bg-fill">
+              <img src={a.url} alt={a.name} className={cx('object-cover', images.length > 1 ? 'aspect-square w-36' : 'max-h-72 max-w-full')} />
+            </button>
+          ))}
+        </div>
+      )}
+      {list
+        .filter((a) => a.type !== 'image')
+        .map((a) =>
+          a.type === 'video' ? (
+            <video key={a.id} src={a.url} controls preload="metadata" className="max-h-72 max-w-full rounded-2xl bg-black" />
+          ) : a.type === 'audio' ? (
+            <audio key={a.id} src={a.url} controls className="max-w-full" />
+          ) : (
+            <a key={a.id} href={a.url} download={a.name} className="flex w-72 max-w-full items-center gap-3 rounded-2xl border border-line bg-white p-3 text-ink hover:bg-wash">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-red-tint text-red">
+                <FileText className="size-5" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold">{a.name}</span>
+                <span className="block text-xs text-muted">{fileSize(a.size)}</span>
+              </span>
+              <Download className="size-4 shrink-0 text-muted" aria-label={t('download')} />
+            </a>
+          )
+        )}
+    </div>
+  );
+}
 
-  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
-    bottomRef.current?.scrollIntoView({ behavior });
-  };
+function Actions({ message, mine, onReply, onEdit, onForward, onRecall }: {
+  message: Message;
+  mine: boolean;
+  onReply: () => void;
+  onEdit: () => void;
+  onForward: () => void;
+  onRecall: () => void;
+}) {
+  const { t } = useLanguage();
+  const { notice, fail } = useApp();
+  const [open, setOpen] = useState<null | 'react' | 'more'>(null);
+  const [above, setAbove] = useState(true);
+  const root = useRef<HTMLDivElement>(null);
 
-  // Track scroll position to decide whether to auto-scroll or show floating indicator
-  const handleScroll = () => {
-    if (!listContainerRef.current) return;
-    const { scrollTop, scrollHeight, clientHeight } = listContainerRef.current;
-    const distanceToBottom = scrollHeight - scrollTop - clientHeight;
-    setShowScrollBottomButton(distanceToBottom > 180);
-  };
-
-  // Auto-scroll on new message if close to bottom or if sent by currentUser
   useEffect(() => {
-    if (!listContainerRef.current) return;
-    const { scrollTop, scrollHeight, clientHeight } = listContainerRef.current;
-    const distanceToBottom = scrollHeight - scrollTop - clientHeight;
-    const lastMsg = messages[messages.length - 1];
-    const isMyMessage = lastMsg && lastMsg.senderId === currentUser?.id;
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !root.current?.contains(e.target as Node)) setOpen(null);
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
 
-    if (distanceToBottom < 200 || isMyMessage) {
-      requestAnimationFrame(() => {
-        scrollToBottom(isMyMessage ? 'smooth' : 'auto');
-      });
-    }
-  }, [messages.length, currentUser?.id]);
-
-  const formatMessageTime = (isoString: string) => {
-    const d = new Date(isoString);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const toggle = (which: 'react' | 'more') => {
+    // Open downwards when the row sits near the top of the list
+    setAbove((root.current?.getBoundingClientRect().top || 999) > 340);
+    setOpen(open === which ? null : which);
   };
-
-  const copyToClipboard = (text: string) => {
-    if (text) navigator.clipboard.writeText(text);
+  const pick = (fn: () => void) => () => {
+    setOpen(null);
+    fn();
   };
+  const place = cx('absolute', above ? 'bottom-full mb-1' : 'top-full mt-1', mine ? 'right-0' : 'left-0');
+  const small = 'icon-btn !size-8';
 
   return (
     <div
-      ref={listContainerRef}
-      onScroll={handleScroll}
-      className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#F7F8FA] relative select-text"
-    >
-      {messages.length === 0 ? (
-        <div className="h-full flex flex-col items-center justify-center text-center text-[#667085]">
-          <div className="w-14 h-14 rounded-2xl bg-[#FFF0F1] flex items-center justify-center text-[#B5121B] mb-3 shadow-xs">
-            <Smile className="w-7 h-7" />
-          </div>
-          <p className="text-sm font-semibold text-[#18202B]">
-            {t('startNewChatPrompt')}
-          </p>
-          <p className="text-xs text-[#667085] mt-1 max-w-sm">
-            {t('selectConversationSub')}
-          </p>
-        </div>
-      ) : (
-        messages.map((msg) => {
-          const isSender = msg.senderId === currentUser?.id;
-          const isSystem = msg.type === 'system';
-          const isCallLog = msg.type === 'call_log';
-          const isSending = msg.status === 'sending';
-
-          if (isSystem) {
-            return (
-              <div key={msg.id} className="flex justify-center my-3 animate-in fade-in duration-150">
-                <span className="text-xs bg-[#E6E8ED]/70 text-[#667085] px-3 py-1 rounded-full font-medium">
-                  {msg.content}
-                </span>
-              </div>
-            );
-          }
-
-          if (isCallLog) {
-            return (
-              <div key={msg.id} className="flex justify-center my-3 animate-in fade-in duration-150">
-                <div className="flex items-center gap-2 text-xs bg-white border border-[#E6E8ED] text-[#18202B] px-3.5 py-1.5 rounded-full shadow-xs">
-                  <Phone className="w-3.5 h-3.5 text-[#B5121B]" />
-                  <span>{msg.content}</span>
-                  <span className="text-[10px] text-[#667085]">
-                    {formatMessageTime(msg.createdAt)}
-                  </span>
-                </div>
-              </div>
-            );
-          }
-
-          const hasReactions = msg.reactions && msg.reactions.length > 0;
-
-          return (
-            <div
-              key={msg.id}
-              onMouseEnter={() => setHoveredMsgId(msg.id)}
-              onMouseLeave={() => {
-                setHoveredMsgId(null);
-                setActiveReactionPickerId(null);
-              }}
-              className={`group relative flex items-end gap-2.5 animate-in fade-in slide-in-from-bottom-1 duration-150 ${
-                isSender ? 'flex-row-reverse' : 'flex-row'
-              }`}
-            >
-              {/* Avatar for receiver or in groups */}
-              {!isSender && (
-                <img
-                  src={
-                    msg.senderAvatar ||
-                    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'
-                  }
-                  alt={msg.senderName}
-                  className="w-8 h-8 rounded-full object-cover border border-[#E6E8ED] flex-shrink-0 mb-1"
-                />
-              )}
-
-              {/* Message Container */}
-              <div
-                className={`max-w-[78%] md:max-w-[68%] flex flex-col ${
-                  isSender ? 'items-end' : 'items-start'
-                }`}
-              >
-                {/* Sender Name in Group chats */}
-                {!isSender && isGroup && (
-                  <span className="text-[11px] font-semibold text-[#667085] ml-1 mb-0.5">
-                    {msg.senderName}
-                  </span>
-                )}
-
-                {/* Reply preview reference */}
-                {msg.replyTo && (
-                  <div
-                    className={`mb-1 px-3 py-1.5 rounded-lg text-xs border-l-2 text-left truncate max-w-full ${
-                      isSender
-                        ? 'bg-[#B5121B]/15 border-[#B5121B] text-[#B5121B]'
-                        : 'bg-gray-200 border-[#667085] text-[#18202B]'
-                    }`}
-                  >
-                    <span className="font-semibold block text-[10px]">
-                      {msg.replyTo.senderName}
-                    </span>
-                    <span className="truncate block opacity-90">{msg.replyTo.content}</span>
-                  </div>
-                )}
-
-                {/* Bubble */}
-                <div
-                  className={`relative rounded-2xl px-4 py-2.5 text-xs shadow-xs break-words transition-all ${
-                    isSender
-                      ? 'bg-gradient-to-r from-[#D72638] via-[#B5121B] to-[#8F0D16] text-white rounded-br-xs'
-                      : 'bg-white text-[#18202B] border border-[#E6E8ED] rounded-bl-xs'
-                  } ${isSending ? 'opacity-85' : 'opacity-100'}`}
-                >
-                  {/* Pinned Icon */}
-                  {msg.isPinned && (
-                    <div className="flex items-center gap-1 text-[10px] font-medium text-amber-300 mb-1">
-                      <Pin className="w-3 h-3 fill-amber-300" />
-                      <span>{t('pinned')}</span>
-                    </div>
-                  )}
-
-                  {/* Audio voice note */}
-                  {msg.type === 'audio' && (
-                    <div className="my-1">
-                      <VoiceMessagePlayer
-                        audioUrl={msg.attachments?.[0]?.url || ''}
-                        isSender={isSender}
-                      />
-                    </div>
-                  )}
-
-                  {/* Image attachment */}
-                  {msg.attachments &&
-                    msg.attachments.some((a) => a.type === 'image') && (
-                      <div className="grid gap-1.5 my-1.5">
-                        {msg.attachments
-                          .filter((a) => a.type === 'image')
-                          .map((att) => (
-                            <a
-                              key={att.id}
-                              href={att.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="rounded-xl overflow-hidden block border border-black/10 hover:opacity-95 transition-opacity"
-                            >
-                              <img
-                                src={att.url}
-                                alt={att.name}
-                                loading="lazy"
-                                className="max-h-60 rounded-xl object-cover"
-                              />
-                            </a>
-                          ))}
-                      </div>
-                    )}
-
-                  {/* File / Doc attachment */}
-                  {msg.attachments &&
-                    msg.attachments.some((a) => a.type !== 'image' && a.type !== 'audio') && (
-                      <div className="space-y-1.5 my-1.5">
-                        {msg.attachments
-                          .filter((a) => a.type !== 'image' && a.type !== 'audio')
-                          .map((att) => (
-                            <a
-                              key={att.id}
-                              href={att.url}
-                              download={att.name}
-                              className={`flex items-center gap-2.5 p-2 rounded-xl transition-all ${
-                                isSender
-                                  ? 'bg-white/15 hover:bg-white/25 text-white'
-                                  : 'bg-[#F1F3F6] hover:bg-[#E6E8ED] text-[#18202B]'
-                              }`}
-                            >
-                              <FileText className="w-5 h-5 flex-shrink-0" />
-                              <div className="flex-1 min-w-0 text-left">
-                                <p className="font-semibold truncate">{att.name}</p>
-                                <p className="text-[10px] opacity-75">
-                                  {(att.size / 1024).toFixed(1)} KB
-                                </p>
-                              </div>
-                              <Download className="w-4 h-4 flex-shrink-0 opacity-80" />
-                            </a>
-                          ))}
-                      </div>
-                    )}
-
-                  {/* Text content */}
-                  {msg.content && <p className="leading-relaxed whitespace-pre-wrap">{msg.content}</p>}
-
-                  {/* Footer Timestamp & Delivery status */}
-                  <div
-                    className={`flex items-center justify-end gap-1.5 mt-1 text-[10px] ${
-                      isSender ? 'text-white/80' : 'text-[#667085]'
-                    }`}
-                  >
-                    <span>{formatMessageTime(msg.createdAt)}</span>
-                    {msg.isEdited && <span>({t('edited')})</span>}
-                    {isSender && (
-                      isSending ? (
-                        <Clock className="w-3 h-3 text-white/70 animate-pulse" />
-                      ) : (
-                        <CheckCheck className="w-3.5 h-3.5 text-white/95" />
-                      )
-                    )}
-                  </div>
-                </div>
-
-                {/* Reactions badge row */}
-                {hasReactions && (
-                  <div
-                    className={`flex items-center flex-wrap gap-1 mt-1 ${
-                      isSender ? 'justify-end' : 'justify-start'
-                    }`}
-                  >
-                    {Array.from(new Set(msg.reactions!.map((r) => r.emoji))).map((emoji) => {
-                      const count = msg.reactions!.filter((r) => r.emoji === emoji).length;
-                      const hasUserReacted = msg.reactions!.some(
-                        (r) => r.emoji === emoji && r.userId === currentUser?.id
-                      );
-
-                      return (
-                        <button
-                          key={emoji}
-                          onClick={() => onToggleReaction(msg.id, emoji)}
-                          className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border shadow-2xs transition-all ${
-                            hasUserReacted
-                              ? 'bg-[#FFF0F1] border-[#B5121B]/40 text-[#B5121B]'
-                              : 'bg-white border-[#E6E8ED] text-[#18202B] hover:bg-gray-50'
-                          }`}
-                        >
-                          <span>{emoji}</span>
-                          <span>{count}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Hover Quick Actions Bar */}
-              {hoveredMsgId === msg.id && !isSending && (
-                <div
-                  className={`flex items-center gap-0.5 bg-white border border-[#E6E8ED] rounded-xl px-1.5 py-1 shadow-md z-10 transition-all ${
-                    isSender ? 'mr-1' : 'ml-1'
-                  }`}
-                >
-                  {/* Emoji reaction picker button */}
-                  <div className="relative">
-                    <button
-                      onClick={() =>
-                        setActiveReactionPickerId(
-                          activeReactionPickerId === msg.id ? null : msg.id
-                        )
-                      }
-                      title={t('react')}
-                      className="p-1 rounded-lg text-[#667085] hover:text-[#B5121B] hover:bg-[#FFF0F1] cursor-pointer"
-                    >
-                      <Smile className="w-3.5 h-3.5" />
-                    </button>
-
-                    {/* Popover emoji list */}
-                    {activeReactionPickerId === msg.id && (
-                      <div className="absolute bottom-full mb-1 left-0 bg-white border border-[#E6E8ED] rounded-xl shadow-lg p-1.5 flex items-center gap-1 z-50">
-                        {COMMON_EMOJIS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            onClick={() => {
-                              onToggleReaction(msg.id, emoji);
-                              setActiveReactionPickerId(null);
-                            }}
-                            className="w-7 h-7 flex items-center justify-center hover:scale-125 transition-transform text-sm cursor-pointer"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Reply button */}
-                  <button
-                    onClick={() => onReplyMessage(msg)}
-                    title={t('reply')}
-                    className="p-1 rounded-lg text-[#667085] hover:text-[#B5121B] hover:bg-[#FFF0F1] cursor-pointer"
-                  >
-                    <Reply className="w-3.5 h-3.5" />
-                  </button>
-
-                  {/* Pin message button */}
-                  <button
-                    onClick={() => onTogglePin(msg.id)}
-                    title={msg.isPinned ? t('unpinMessage') : t('pinMessage')}
-                    className={`p-1 rounded-lg hover:bg-[#FFF0F1] cursor-pointer ${
-                      msg.isPinned ? 'text-[#B5121B]' : 'text-[#667085] hover:text-[#B5121B]'
-                    }`}
-                  >
-                    <Pin className="w-3.5 h-3.5" />
-                  </button>
-
-                  {/* Copy button */}
-                  <button
-                    onClick={() => copyToClipboard(msg.content)}
-                    title={t('copyContent')}
-                    className="p-1 rounded-lg text-[#667085] hover:text-[#B5121B] hover:bg-[#FFF0F1] cursor-pointer"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                  </button>
-
-                  {/* Delete button (sender only) */}
-                  {isSender && (
-                    <button
-                      onClick={() => onDeleteMessage(msg.id)}
-                      title={t('deleteMessage')}
-                      className="p-1 rounded-lg text-[#667085] hover:text-[#D72638] hover:bg-red-50 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })
+      ref={root}
+      className={cx(
+        'relative flex shrink-0 self-center transition-opacity group-hover:opacity-100 focus-within:opacity-100',
+        open ? 'opacity-100' : 'opacity-0 pointer-coarse:opacity-100',
+        mine && 'flex-row-reverse'
       )}
+    >
+      <button type="button" className={cx(small, 'pointer-coarse:!hidden')} onClick={() => toggle('react')} aria-label={t('react')} title={t('react')}>
+        <SmilePlus className="size-4" />
+      </button>
+      <button type="button" className={cx(small, 'pointer-coarse:!hidden')} onClick={onReply} aria-label={t('reply')} title={t('reply')}>
+        <Reply className="size-4" />
+      </button>
+      <button type="button" className={small} onClick={() => toggle('more')} aria-label={t('more')} title={t('more')} aria-expanded={open === 'more'}>
+        <MoreHorizontal className="size-4" />
+      </button>
 
-      {/* Floating Scroll To Bottom Button */}
-      {showScrollBottomButton && (
-        <button
-          onClick={() => scrollToBottom('smooth')}
-          className="fixed bottom-20 right-8 z-30 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#B5121B] text-white shadow-lg hover:bg-[#8F0D16] active:scale-95 transition-all text-xs font-semibold cursor-pointer"
-        >
-          <ArrowDown className="w-3.5 h-3.5" />
-          <span>Cuộn xuống</span>
+      {open && (
+        <div className={cx('menu', place)}>
+          <div className={cx('flex', open === 'more' && 'mb-1 border-b border-line pb-1 pointer-fine:hidden')}>
+            {QUICK_REACTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                className="size-9 rounded-lg text-xl hover:bg-wash"
+                onClick={pick(() => api.react(message.id, emoji).catch(fail))}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+          {open === 'more' && (
+            <>
+              <button type="button" className="menu-item" onClick={pick(onReply)}>
+                <Reply className="size-4" /> {t('reply')}
+              </button>
+              {message.content && (
+                <button type="button" className="menu-item" onClick={pick(() => navigator.clipboard.writeText(message.content).then(() => notice(t('copied')), fail))}>
+                  <Copy className="size-4" /> {t('copy')}
+                </button>
+              )}
+              <button type="button" className="menu-item" onClick={pick(onForward)}>
+                <Forward className="size-4" /> {t('forward')}
+              </button>
+              <button type="button" className="menu-item" onClick={pick(() => api.pinMessage(message.id).catch(fail))}>
+                {message.isPinned ? <PinOff className="size-4" /> : <Pin className="size-4" />} {message.isPinned ? t('unpin') : t('pin')}
+              </button>
+              {mine && message.type === 'text' && (
+                <button type="button" className="menu-item" onClick={pick(onEdit)}>
+                  <Pencil className="size-4" /> {t('edit')}
+                </button>
+              )}
+              {mine && (
+                <button type="button" className="menu-item text-red" onClick={pick(onRecall)}>
+                  <Undo2 className="size-4" /> {t('recall')}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MessageList({ conv, messages, onReply, onEdit, onForward, onCallBack }: Props) {
+  const { t, locale } = useLanguage();
+  const { me, usersById, typing, retry, fail, focusMessageId, setFocusMessageId } = useApp();
+  const box = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const pinnedToBottom = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const [image, setImage] = useState<string | null>(null);
+  const [recalling, setRecalling] = useState<Message | null>(null);
+
+  const toBottom = () => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  };
+
+  const onScroll = () => {
+    const el = box.current!;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    pinnedToBottom.current = distance < 80;
+    setShowJump(distance > 300);
+  };
+
+  // Stay at the bottom while images load or messages arrive, unless scrolled up
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => pinnedToBottom.current && toBottom());
+    observer.observe(content.current!);
+    observer.observe(box.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  const lastMine = messages.at(-1)?.senderId === me.id;
+  useLayoutEffect(() => {
+    if (pinnedToBottom.current || lastMine) toBottom();
+  }, [messages.length]);
+
+  const jumpTo = (id: string) => {
+    const el = box.current?.querySelector<HTMLElement>(`[data-mid="${CSS.escape(id)}"]`);
+    if (!el) return;
+    pinnedToBottom.current = false;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.remove('flash');
+    void el.offsetWidth;
+    el.classList.add('flash');
+  };
+
+  useEffect(() => {
+    if (focusMessageId && messages.some((m) => m.id === focusMessageId)) {
+      jumpTo(focusMessageId);
+      setFocusMessageId(null);
+    }
+  }, [focusMessageId, messages]);
+
+  const pinned = messages.filter((m) => m.isPinned).at(-1);
+  const typers = (typing[conv.id] || []).map((id) => usersById.get(id)?.name).filter(Boolean);
+
+  // "Seen" goes under my newest message only
+  const lastOwn = [...messages].reverse().find((m) => m.senderId === me.id && m.type !== 'system' && m.type !== 'call');
+  const readers = lastOwn
+    ? conv.members.filter((m) => m.userId !== me.id && m.lastReadAt && m.lastReadAt >= lastOwn.createdAt)
+    : [];
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {pinned && (
+        <button type="button" onClick={() => jumpTo(pinned.id)} className="flex items-center gap-3 border-b border-line px-4 py-2 text-left hover:bg-wash">
+          <Pin className="size-4 shrink-0 rotate-45 fill-gold text-[#b98900]" />
+          <span className="min-w-0">
+            <span className="block text-xs font-semibold text-red">{t('pinnedMessage')}</span>
+            <span className="block truncate text-[13px]">{pinned.content || pinned.attachments?.[0]?.name}</span>
+          </span>
         </button>
       )}
 
-      <div ref={bottomRef} />
+      <div ref={box} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={content} className="mx-auto flex min-h-full w-full max-w-4xl flex-col justify-end px-3 py-4 sm:px-5">
+          {messages.length === 0 && <p className="m-auto text-sm text-muted">{t('firstMessage')}</p>}
+
+          {messages.map((m, i) => {
+            const prev = messages[i - 1];
+            const next = messages[i + 1];
+            const newDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(m.createdAt).toDateString();
+            const joins = (a?: Message, b?: Message) =>
+              !!a && !!b && a.senderId === b.senderId && a.type !== 'system' && a.type !== 'call' && b.type !== 'system' && b.type !== 'call' &&
+              Date.parse(b.createdAt) - Date.parse(a.createdAt) < GROUP_GAP_MS;
+            const first = newDay || !joins(prev, m);
+            const last = !joins(m, next);
+            const mine = m.senderId === me.id;
+            const sender = usersById.get(m.senderId);
+            const day = newDay && <p className="my-4 text-center text-xs font-medium text-muted">{dayLabel(m.createdAt, locale, t)}</p>;
+
+            if (m.type === 'system') {
+              return (
+                <React.Fragment key={m.id}>
+                  {day}
+                  <p className="my-2 text-center text-[13px] text-muted">{systemText(m, usersById, t)}</p>
+                </React.Fragment>
+              );
+            }
+
+            const missed = m.call && m.call.status !== 'completed';
+            const reactions = m.reactions || [];
+            const mediaOnly = !m.content && !m.deletedAt && (m.type === 'image' || m.type === 'file') && !m.replyTo;
+
+            return (
+              <React.Fragment key={m.clientId || m.id}>
+                {day}
+                <div data-mid={m.id} className={cx('group flex items-end gap-2 rounded-xl', first ? 'mt-3' : 'mt-0.5', mine && 'flex-row-reverse')}>
+                  {!mine && <span className="w-8 shrink-0">{last && <UserAvatar user={sender} size={32} />}</span>}
+
+                  <div className={cx('flex max-w-[78%] min-w-0 flex-col sm:max-w-[68%]', mine ? 'items-end' : 'items-start')}>
+                    {!mine && first && conv.type === 'group' && <span className="mb-0.5 ml-3 text-xs font-medium text-muted">{sender?.name}</span>}
+                    {m.forwarded && !m.deletedAt && (
+                      <span className="mb-0.5 flex items-center gap-1 px-2 text-xs text-muted">
+                        <Forward className="size-3" /> {t('forwarded')}
+                      </span>
+                    )}
+
+                    {m.type === 'call' && m.call ? (
+                      <button
+                        type="button"
+                        disabled={m.call.group}
+                        onClick={() => onCallBack(m.call!.kind)}
+                        className="flex items-center gap-3 rounded-2xl border border-line py-2.5 pr-5 pl-3 text-left enabled:hover:bg-wash disabled:!opacity-100"
+                      >
+                        <span className={cx('flex size-9 items-center justify-center rounded-full', missed ? 'bg-red text-white' : 'bg-red-tint text-red')}>
+                          {m.call.group ? <Users className="size-4" /> : missed ? <PhoneMissed className="size-4" /> : m.call.kind === 'video' ? <Video className="size-4" /> : <Phone className="size-4" />}
+                        </span>
+                        <span>
+                          <span className="block text-sm font-semibold">{callLabel(m.call, mine, t)}</span>
+                          <span className="block text-xs text-muted tabular-nums">
+                            {time(m.createdAt, locale)}
+                            {m.call.duration > 0 && `, ${duration(m.call.duration)}`}
+                          </span>
+                        </span>
+                      </button>
+                    ) : (
+                      <div
+                        title={time(m.createdAt, locale)}
+                        className={cx(
+                          'min-w-0 max-w-full rounded-[18px]',
+                          !mediaOnly && 'px-3.5 py-2',
+                          m.deletedAt
+                            ? 'border border-line text-sm text-muted italic'
+                            : mediaOnly
+                              ? ''
+                              : mine
+                                ? 'bg-red text-white'
+                                : 'bg-fill',
+                          !mediaOnly && !first && (mine ? 'rounded-tr-[5px]' : 'rounded-tl-[5px]'),
+                          !mediaOnly && !last && (mine ? 'rounded-br-[5px]' : 'rounded-bl-[5px]'),
+                          m.pending === 'sending' && 'opacity-60'
+                        )}
+                      >
+                        {m.replyTo && !m.deletedAt && (
+                          <button
+                            type="button"
+                            onClick={() => jumpTo(m.replyTo!.id)}
+                            className={cx('mb-1.5 block w-full max-w-full rounded-[10px] px-2.5 py-1 text-left text-[13px]', mine ? 'bg-white/18' : 'bg-white')}
+                          >
+                            <span className={cx('flex items-center gap-1 font-semibold', !mine && 'text-red')}>
+                              <Reply className="size-3" /> {usersById.get(m.replyTo.senderId)?.name}
+                            </span>
+                            <span className="line-clamp-2 break-words opacity-80">{m.replyTo.content || t('attachment')}</span>
+                          </button>
+                        )}
+                        {m.deletedAt ? (
+                          t('recalled')
+                        ) : (
+                          <>
+                            {m.attachments && <Attachments message={m} mine={mine} onImage={setImage} />}
+                            {m.content && <RichText text={m.content} mine={mine} />}
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {reactions.length > 0 && (
+                      <div className="z-1 -mt-1 flex flex-wrap gap-1 px-2">
+                        {[...new Set(reactions.map((r) => r.emoji))].map((emoji) => {
+                          const who = reactions.filter((r) => r.emoji === emoji);
+                          const own = who.some((r) => r.userId === me.id);
+                          return (
+                            <button
+                              key={emoji}
+                              type="button"
+                              aria-pressed={own}
+                              title={who.map((r) => usersById.get(r.userId)?.name).join(', ')}
+                              onClick={() => api.react(m.id, emoji).catch(fail)}
+                              className={cx('flex items-center gap-1 rounded-full border bg-white px-1.5 text-[13px] shadow-sm', own ? 'border-red/50 text-red' : 'border-line')}
+                            >
+                              {emoji}
+                              {who.length > 1 && <span className="text-xs font-semibold">{who.length}</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {(last || m.pending === 'failed' || m.editedAt) && (
+                      <span className="mt-0.5 px-2 text-xs text-muted tabular-nums">
+                        {m.pending === 'failed' ? (
+                          <button type="button" className="font-semibold text-red underline" onClick={() => retry(m)}>
+                            {t('sendFailed')}. {t('retry')}
+                          </button>
+                        ) : (
+                          <>
+                            {time(m.createdAt, locale)}
+                            {m.editedAt && !m.deletedAt && `, ${t('edited')}`}
+                            {m.id === lastOwn?.id && (
+                              <span className="ml-2">
+                                {m.pending === 'sending'
+                                  ? t('sending')
+                                  : readers.length === 0
+                                    ? t('sent')
+                                    : conv.type === 'direct'
+                                      ? t('seen')
+                                      : t('seenBy', { names: readers.map((r) => usersById.get(r.userId)?.name.split(' ').at(-1)).join(', ') })}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </span>
+                    )}
+                  </div>
+
+                  {!m.deletedAt && !m.pending && m.type !== 'call' && (
+                    <Actions
+                      message={m}
+                      mine={mine}
+                      onReply={() => onReply(m)}
+                      onEdit={() => onEdit(m)}
+                      onForward={() => onForward(m)}
+                      onRecall={() => setRecalling(m)}
+                    />
+                  )}
+                </div>
+              </React.Fragment>
+            );
+          })}
+
+          {typers.length > 0 && (
+            <p className="mt-3 flex items-center gap-2 pl-10 text-[13px] text-muted" role="status">
+              <span className="flex gap-1 rounded-full bg-fill px-3 py-2.5">
+                {[0, 1, 2].map((i) => (
+                  <span key={i} className="typing-dot size-1.5 rounded-full bg-muted" style={{ animationDelay: `${i * 0.15}s` }} />
+                ))}
+              </span>
+              {typers.length === 1 ? t('isTyping', { name: typers[0]! }) : t('severalTyping')}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {showJump && (
+        <button
+          type="button"
+          onClick={() => {
+            pinnedToBottom.current = true;
+            toBottom();
+          }}
+          className="absolute right-4 bottom-3 flex size-10 items-center justify-center rounded-full bg-white text-red shadow-pop"
+          aria-label={t('latest')}
+          title={t('latest')}
+        >
+          <ArrowDown className="size-5" />
+        </button>
+      )}
+
+      {image && (
+        <Modal title={t('photo')} wide onClose={() => setImage(null)} footer={<a className="btn btn-outline" href={image} download><Download className="size-4" /> {t('download')}</a>}>
+          <img src={image} alt="" className="mx-auto max-h-[65dvh] max-w-full object-contain" />
+        </Modal>
+      )}
+
+      {recalling && (
+        <Modal
+          title={t('recall')}
+          onClose={() => setRecalling(null)}
+          footer={
+            <>
+              <button type="button" className="btn btn-soft" onClick={() => setRecalling(null)}>{t('cancel')}</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  api.recall(recalling.id).catch(fail);
+                  setRecalling(null);
+                }}
+              >
+                {t('recall')}
+              </button>
+            </>
+          }
+        >
+          <p>{t('recallConfirm')}</p>
+        </Modal>
+      )}
     </div>
   );
-};
+}
