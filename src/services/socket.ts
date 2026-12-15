@@ -1,41 +1,14 @@
-import { io, Socket } from 'socket.io-client';
+import { io, type Socket } from 'socket.io-client';
+import { session } from './api';
 
-let socket: Socket | null = null;
+export const socket: Socket = io({
+  autoConnect: false,
+  auth: (cb) => cb({ token: session.token }),
+});
 
-export function getSocket(): Socket {
-  if (!socket) {
-    socket = io(window.location.origin, {
-      transports: ['websocket', 'polling'],
-      upgrade: true,
-      reconnection: true,
-      reconnectionAttempts: 20,
-      reconnectionDelay: 500,
-      reconnectionDelayMax: 2000,
-      timeout: 10000,
-    });
-
-    socket.on('connect', () => {
-      console.log('[HustMess Socket] Connected with id:', socket?.id);
-    });
-
-    socket.on('disconnect', (reason) => {
-      console.log('[HustMess Socket] Disconnected:', reason);
-    });
-  }
-  return socket;
-}
-
-export function joinUserSocket(userId: string) {
-  const s = getSocket();
-  s.emit('auth:join', { userId });
-}
-
-export function joinConversationRoom(conversationId: string) {
-  const s = getSocket();
-  s.emit('conversation:join', conversationId);
-}
-
-export function leaveConversationRoom(conversationId: string) {
-  const s = getSocket();
-  s.emit('conversation:leave', conversationId);
-}
+/** Emit and wait for the server acknowledgement. */
+export const ask = <T,>(event: string, payload: unknown): Promise<T & { error?: string }> =>
+  socket
+    .timeout(8000)
+    .emitWithAck(event, payload)
+    .catch(() => ({ error: 'network' }));

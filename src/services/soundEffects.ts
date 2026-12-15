@@ -1,146 +1,62 @@
-// Web Audio API sound effects generator for zero-latency, reliable call ringtones & chimes
+// Small synthesised chimes (no audio assets).
+const KEY = 'hustmess_sound';
 
-let audioCtx: AudioContext | null = null;
-let ringtoneInterval: any = null;
+let context: AudioContext | null = null;
+let ringTimer: ReturnType<typeof setInterval> | null = null;
 
-function getAudioContext(): AudioContext | null {
+export const soundSetting = {
+  get on() {
+    try {
+      return localStorage.getItem(KEY) !== 'off';
+    } catch {
+      return true;
+    }
+  },
+  set(on: boolean) {
+    try {
+      localStorage.setItem(KEY, on ? 'on' : 'off');
+    } catch {
+      // ignore
+    }
+  },
+};
+
+function tone(notes: number[], step: number, volume: number) {
+  if (!soundSetting.on) return;
   try {
-    if (!audioCtx) {
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioContextClass) {
-        audioCtx = new AudioContextClass();
-      }
-    }
-    if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume();
-    }
-    return audioCtx;
+    context ??= new AudioContext();
+    if (context.state === 'suspended') context.resume();
+    notes.forEach((frequency, i) => {
+      const start = context!.currentTime + i * step;
+      const osc = context!.createOscillator();
+      const gain = context!.createGain();
+      osc.frequency.value = frequency;
+      gain.gain.setValueAtTime(volume, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + step * 1.8);
+      osc.connect(gain).connect(context!.destination);
+      osc.start(start);
+      osc.stop(start + step * 1.8);
+    });
   } catch {
-    return null;
+    // audio is optional
   }
 }
 
-export const soundEffects = {
-  playMessageReceived() {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-    try {
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+function loop(play: () => void, every: number) {
+  sounds.stopRing();
+  play();
+  ringTimer = setInterval(play, every);
+}
 
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(587.33, now); // D5
-      osc.frequency.exponentialRampToValueAtTime(880, now + 0.12); // A5
-
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start(now);
-      osc.stop(now + 0.25);
-    } catch {
-      // ignore
-    }
-  },
-
-  playMessageSent() {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-    try {
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(440, now); // A4
-      osc.frequency.exponentialRampToValueAtTime(659.25, now + 0.08); // E5
-
-      gain.gain.setValueAtTime(0.05, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start(now);
-      osc.stop(now + 0.15);
-    } catch {
-      // ignore
-    }
-  },
-
-  startRingtone() {
-    this.stopRingtone();
-    const ctx = getAudioContext();
-    if (!ctx) return;
-
-    const playChime = () => {
-      try {
-        const now = ctx.currentTime;
-        const osc1 = ctx.createOscillator();
-        const osc2 = ctx.createOscillator();
-        const gain = ctx.createGain();
-
-        osc1.type = 'sine';
-        osc1.frequency.setValueAtTime(523.25, now); // C5
-        osc1.frequency.setValueAtTime(659.25, now + 0.2); // E5
-        osc1.frequency.setValueAtTime(783.99, now + 0.4); // G5
-
-        osc2.type = 'triangle';
-        osc2.frequency.setValueAtTime(1046.5, now); // C6
-
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
-
-        osc1.connect(gain);
-        osc2.connect(gain);
-        gain.connect(ctx.destination);
-
-        osc1.start(now);
-        osc2.start(now);
-        osc1.stop(now + 0.9);
-        osc2.stop(now + 0.9);
-      } catch {
-        // ignore
-      }
-    };
-
-    playChime();
-    ringtoneInterval = setInterval(playChime, 2200);
-  },
-
-  stopRingtone() {
-    if (ringtoneInterval) {
-      clearInterval(ringtoneInterval);
-      ringtoneInterval = null;
-    }
-  },
-
-  playCallEnd() {
-    this.stopRingtone();
-    const ctx = getAudioContext();
-    if (!ctx) return;
-    try {
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(440, now);
-      osc.frequency.setValueAtTime(330, now + 0.15);
-
-      gain.gain.setValueAtTime(0.1, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start(now);
-      osc.stop(now + 0.35);
-    } catch {
-      // ignore
-    }
+export const sounds = {
+  message: () => tone([587, 880], 0.09, 0.06),
+  callEnd: () => tone([440, 330], 0.15, 0.08),
+  /** Incoming call. */
+  ring: () => loop(() => tone([523, 659, 784, 659], 0.18, 0.1), 2200),
+  /** Outgoing call waiting for an answer. */
+  ringback: () => loop(() => tone([440, 440], 0.4, 0.04), 3000),
+  stopRing() {
+    if (ringTimer) clearInterval(ringTimer);
+    ringTimer = null;
   },
 };
