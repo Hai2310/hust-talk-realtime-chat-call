@@ -115,6 +115,7 @@ export function setupRealtime(ctx: Context) {
     online.get(userId)!.add(socket.id);
     const self = ctx.findUser(userId);
     if (self) ctx.pushUser(self);
+    ctx.deliverPending(userId);
 
     /** Never let a malformed client payload crash the process. */
     const on = (event: string, handler: (payload: any, ack: Ack) => void) => {

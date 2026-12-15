@@ -60,6 +60,8 @@ export interface Message {
   conversationId: string;
   senderId: string;
   type: 'text' | 'image' | 'file' | 'audio' | 'call' | 'system';
+  /** Ids of recipients whose device has received this message. */
+  deliveredTo?: string[];
   content: string;
   attachments?: Attachment[];
   replyTo?: ReplyRef;

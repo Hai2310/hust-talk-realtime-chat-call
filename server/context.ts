@@ -7,6 +7,7 @@ import type {
   Message,
   User,
 } from '../src/types';
+import { needsDelivery } from '../shared/receipts';
 import { newId, now, type Store, type StoredConversation, type StoredUser } from './store';
 
 export function createContext(io: SocketIOServer, store: Store) {
@@ -86,6 +87,26 @@ export function createContext(io: SocketIOServer, store: Store) {
     io.to('authed').emit('user:updated', publicUser(u));
   };
 
+  /** Record that `userId` has received `message` and tell the conversation. */
+  const markDelivered = (conv: StoredConversation, message: Message, userId: string) => {
+    if (!needsDelivery(message, userId)) return false;
+    message.deliveredTo = [...(message.deliveredTo ?? []), userId];
+    toMembers(conv, 'message:delivered', { conversationId: conv.id, messageId: message.id, userId });
+    return true;
+  };
+
+  /** Called when a user connects: everything sent while they were away has now arrived. */
+  const deliverPending = (userId: string) => {
+    let changed = false;
+    for (const conv of db.conversations) {
+      if (!memberOf(conv, userId)) continue;
+      for (const m of db.messages) {
+        if (m.conversationId === conv.id && markDelivered(conv, m, userId)) changed = true;
+      }
+    }
+    if (changed) save();
+  };
+
   const addMessage = (conv: StoredConversation, message: Omit<Message, 'id' | 'conversationId' | 'createdAt'>) => {
     const full: Message = { ...message, id: newId('msg'), conversationId: conv.id, createdAt: now() };
     db.messages.push(full);
@@ -93,6 +114,10 @@ export function createContext(io: SocketIOServer, store: Store) {
     save();
     toMembers(conv, 'message:new', full);
     pushConversation(conv);
+    conv.members.forEach((m) => {
+      if (online.has(m.userId)) markDelivered(conv, full, m.userId);
+    });
+    save();
     return full;
   };
 
@@ -124,6 +149,8 @@ export function createContext(io: SocketIOServer, store: Store) {
     pushConversation,
     pushUser,
     addMessage,
+    markDelivered,
+    deliverPending,
     notify,
   };
 }

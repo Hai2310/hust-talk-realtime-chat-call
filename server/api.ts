@@ -227,7 +227,12 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
 
   // ---------- messages ----------
   router.get('/conversations/:id/messages', withConv, (req, res) => {
-    res.json({ messages: db.messages.filter((m) => m.conversationId === convOf(req).id) });
+    const all = db.messages.filter((m) => m.conversationId === convOf(req).id);
+    const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit), 10) || 40, 1), 100);
+    const before = typeof req.query.before === 'string' ? all.findIndex((m) => m.id === req.query.before) : -1;
+    const end = before === -1 ? all.length : before;
+    const start = Math.max(0, end - limit);
+    res.json({ messages: all.slice(start, end), hasMore: start > 0 });
   });
 
   router.post('/conversations/:id/read', withConv, (req, res) => {
