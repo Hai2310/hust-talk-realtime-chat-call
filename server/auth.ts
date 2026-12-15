@@ -1,4 +1,5 @@
 // Password / Google sign-in and bearer-token sessions.
+import { validateRegistration } from '../shared/registration';
 import crypto from 'crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import type { Context } from './context';
@@ -77,16 +78,11 @@ export function authRouter(ctx: Context) {
   });
 
   router.post('/register', (req, res) => {
-    const name = text(req.body.name, 80);
-    const email = text(req.body.email, 200).toLowerCase();
-    const mssv = text(req.body.mssv, 30);
-    const password = String(req.body.password || '');
-    if (!name || !mssv || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'missing_fields' });
-    if (password.length < 6 || password.length > 200) return res.status(400).json({ error: 'weak_password' });
-    if (db.users.some((u) => u.email.toLowerCase() === email)) return res.status(409).json({ error: 'email_taken' });
-    if (db.users.some((u) => u.mssv?.toLowerCase() === mssv.toLowerCase())) {
-      return res.status(409).json({ error: 'mssv_taken' });
-    }
+    const { values, errors } = validateRegistration(req.body || {});
+    const { name, email, mssv, password } = values;
+    if (!errors.email && db.users.some((u) => u.email.toLowerCase() === email)) errors.email = 'emailInUse';
+    if (!errors.mssv && db.users.some((u) => u.mssv?.toLowerCase() === mssv.toLowerCase())) errors.mssv = 'mssvInUse';
+    if (Object.keys(errors).length) return res.status(400).json({ error: 'validation', fields: errors });
     const user: StoredUser = {
       id: newId('user'),
       name,

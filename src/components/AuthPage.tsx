@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Loader2, Mic, PhoneOff, Users, Video } from 'lucide-react';
 import { useLanguage, type TKey } from '../i18n/LanguageContext';
 import { api, ApiError, session } from '../services/api';
+import { MIN_REGISTER_PASSWORD_LENGTH, readRegistrationErrors, type RegistrationErrors } from '../../shared/registration';
 import { prepareGoogle } from '../services/google';
 import { Avatar, Logo } from './ui';
 
@@ -43,6 +44,7 @@ export function AuthPage({ onSignedIn }: { onSignedIn: () => void }) {
   const [form, setForm] = useState({ identifier: '', name: '', mssv: '', email: '', faculty: FACULTIES[0], password: '', confirm: '' });
   const [remember, setRemember] = useState(false);
   const [show, setShow] = useState(false);
+  const [issues, setIssues] = useState<RegistrationErrors>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [google, setGoogle] = useState<{ signIn: (language: string) => Promise<string> }>();
@@ -58,11 +60,16 @@ export function AuthPage({ onSignedIn }: { onSignedIn: () => void }) {
   const enter = async (request: () => ReturnType<typeof api.login>) => {
     setBusy(true);
     setError('');
+    setIssues({});
     try {
       const { token } = await request();
       session.set(token, remember);
       onSignedIn();
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'validation') {
+        setIssues(readRegistrationErrors(err.fields));
+        return setBusy(false);
+      }
       const key = `err_${err instanceof ApiError ? err.code : 'unknown'}` as TKey;
       setError(t(key) === key ? t('err_unknown') : t(key));
       setBusy(false);
@@ -91,10 +98,27 @@ export function AuthPage({ onSignedIn }: { onSignedIn: () => void }) {
     enter(() => api.register(form));
   };
 
+  const issue = (key: keyof RegistrationErrors) =>
+    issues[key] && (
+      <p id={`a-${key}-issue`} className="mt-1 text-[13px] text-red-deep">
+        {t(`reg_${issues[key]}` as TKey)}
+      </p>
+    );
+
   const field = (key: keyof typeof form, label: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
     <div>
       <label className="label" htmlFor={`a-${key}`}>{label}</label>
-      <input id={`a-${key}`} className="field" required value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} {...props} />
+      <input
+        id={`a-${key}`}
+        className="field"
+        required
+        value={form[key]}
+        aria-invalid={key in issues}
+        aria-describedby={key in issues ? `a-${key}-issue` : undefined}
+        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+        {...props}
+      />
+      {issue(key as keyof RegistrationErrors)}
     </div>
   );
 
@@ -228,7 +252,9 @@ export function AuthPage({ onSignedIn }: { onSignedIn: () => void }) {
                   className="field !pr-11"
                   type={passwordType}
                   required
-                  minLength={mode === 'register' ? 6 : undefined}
+                  minLength={mode === 'register' ? MIN_REGISTER_PASSWORD_LENGTH : undefined}
+                  aria-invalid={'password' in issues}
+                  aria-describedby={'password' in issues ? 'a-password-issue' : undefined}
                   autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                   value={form.password}
                   onChange={(e) => setForm({ ...form, password: e.target.value })}
@@ -237,6 +263,7 @@ export function AuthPage({ onSignedIn }: { onSignedIn: () => void }) {
                   {show ? <EyeOff className="size-4.5" /> : <Eye className="size-4.5" />}
                 </button>
               </div>
+              {issue('password')}
             </div>
             {mode === 'register' && field('confirm', t('confirmPassword'), { type: passwordType, autoComplete: 'new-password' })}
 
