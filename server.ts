@@ -1,4 +1,5 @@
 import { validateRegistration, type RegistrationErrors } from './shared/registration';
+import { needsReceipt, recordReceipt, type ReceiptState } from './shared/receipts';
 import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
@@ -146,7 +147,7 @@ interface Reaction {
   userName: string;
 }
 
-interface Message {
+interface Message extends ReceiptState {
   id: string;
   conversationId: string;
   senderId: string;
@@ -164,7 +165,7 @@ interface Message {
   isPinned?: boolean;
   isEdited?: boolean;
   createdAt: string;
-  status?: 'sending' | 'sent' | 'delivered' | 'read';
+  clientId?: string;
 }
 
 interface ConversationMember {
@@ -670,7 +671,7 @@ app.get('/api/conversations', requireAuth, (_req: Request, res: Response) => {
       avatar: displayAvatar,
       lastMessage: lastMsg,
       otherUser,
-      unreadCount: 0,
+      unreadCount: convMsgs.filter((m) => needsReceipt(m, userId, 'read')).length,
     };
   });
 
@@ -919,7 +920,7 @@ app.get('/api/conversations/:id/messages', requireAuth, (req: Request, res: Resp
 // Send message
 app.post('/api/conversations/:id/messages', requireAuth, (req: Request, res: Response) => {
   const { id } = req.params;
-  const { content, type, attachments: inputAttachments, replyTo } = req.body ?? {};
+  const { content, type, attachments: inputAttachments, replyTo, clientId } = req.body ?? {};
   const sender: User = res.locals.user;
   // tìm id phòng
   const conversation = conversations.find((c) => c.id === id);
@@ -955,6 +956,7 @@ app.post('/api/conversations/:id/messages', requireAuth, (req: Request, res: Res
   const newMsg: Message = {
     id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     conversationId: id,
+    clientId: typeof clientId === 'string' && /^temp-[a-z0-9-]{1,80}$/.test(clientId) ? clientId : undefined,
     senderId: sender.id,
     senderName: sender.name,
     senderAvatar: sender.avatar,
@@ -1184,6 +1186,48 @@ io.on('connection', (socket) => {
 
   socket.on('conversation:leave', (conversationId) => {
     socket.leave(conversationId);
+  });
+
+  socket.on('message:receipt', (data, ack) => {
+    const { conversationId, messageIds, kind } = data ?? {};
+    const room = conversations.find((item) => item.id === conversationId);
+    const respond = (success: boolean) => {
+      if (typeof ack === 'function') ack({ success });
+    };
+    if (!room || !isMember(room, userId) || (kind !== 'delivered' && kind !== 'read') ||
+        (kind === 'read' && !socket.rooms.has(room.id)) ||
+        !Array.isArray(messageIds) || !messageIds.length || messageIds.length > 50 ||
+        !messageIds.every((id) => typeof id === 'string' && id.length <= 128)) {
+      return respond(false);
+    }
+
+    // Use the JWT identity only. Duplicate receipts from other tabs are harmless.
+    const ids = new Set(messageIds);
+    const changed: string[] = [];
+    const next = messages.map((message) => {
+      if (message.conversationId !== room.id || !ids.has(message.id)) return message;
+      const updated = recordReceipt(message, userId, kind);
+      if (updated !== message) changed.push(message.id);
+      return updated;
+    });
+    if (!changed.length) return respond(true);
+    try {
+      saveState({ messages: next });
+    } catch (error) {
+      console.error('Không lưu được trạng thái tin nhắn', error);
+      return respond(false);
+    }
+    messages = next;
+    emitToUsers(room.members.map((member) => member.userId), 'message:receipts', {
+      conversationId, messageIds: changed, userId, kind,
+    });
+    if (kind === 'read') {
+      const unreadCount = messages.filter((m) =>
+        m.conversationId === conversationId && needsReceipt(m, userId, 'read')
+      ).length;
+      emitToUsers([userId], 'conversation:unread', { conversationId, unreadCount });
+    }
+    respond(true);
   });
 
   socket.on('typing:start', (data) => {

@@ -40,5 +40,13 @@ export async function joinConversationRoom(conversationId: string) {
 }
 
 export function leaveConversationRoom(conversationId: string) {
+  socket?.volatile.emit('typing:stop', { conversationId });
   socket?.emit('conversation:leave', conversationId);
+}
+
+export function sendReceipts(conversationId: string, messageIds: string[], kind: 'delivered' | 'read') {
+  if (!socket?.connected) return;
+  for (let start = 0; start < messageIds.length; start += 50) {
+    socket.emit('message:receipt', { conversationId, messageIds: messageIds.slice(start, start + 50), kind });
+  }
 }

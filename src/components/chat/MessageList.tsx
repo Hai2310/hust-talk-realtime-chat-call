@@ -2,6 +2,8 @@ import React, { useRef, useEffect, useState } from 'react';
 import { Message, User } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { attachmentUrl } from '../../services/backend';
+import { needsReceipt } from '../../../shared/receipts';
+import { sendReceipts } from '../../services/socket';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 import {
   Check,
@@ -75,6 +77,34 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
   }, [messages.at(-1)?.id, currentUser?.id]);
 
+  // A mounted chat can still be hidden by the mobile sidebar, a background tab or scrolling.
+  useEffect(() => {
+    const root = listContainerRef.current;
+    if (!root || !currentUser) return;
+    const visible = new Set<string>();
+    const report = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus() || !root.clientHeight) return;
+      const ids = messages.filter((m) => visible.has(m.id) && needsReceipt(m, currentUser.id, 'read'));
+      if (ids.length) sendReceipts(ids[0].conversationId, ids.map((m) => m.id), 'read');
+    };
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.incomingId!;
+        if (entry.isIntersecting && entry.intersectionRect.height > 0) visible.add(id);
+        else visible.delete(id);
+      }
+      report();
+    }, { root, threshold: 0.01 });
+    root.querySelectorAll('[data-incoming-id]').forEach((node) => observer.observe(node));
+    document.addEventListener('visibilitychange', report);
+    window.addEventListener('focus', report);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', report);
+      window.removeEventListener('focus', report);
+    };
+  }, [messages, currentUser]);
+
   const formatMessageTime = (isoString: string) => {
     const d = new Date(isoString);
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -133,11 +163,16 @@ export const MessageList: React.FC<MessageListProps> = ({
             );
           }
 
+          const receiptLabel = isSending ? t('messageSending')
+            : msg.status === 'read' ? t('messageRead')
+            : msg.status === 'delivered' ? t('messageDelivered') : t('messageSent');
+          const receiptCount = msg.status === 'read' ? msg.readBy?.length : msg.deliveredTo?.length;
           const hasReactions = msg.reactions && msg.reactions.length > 0;
 
           return (
             <div
               key={msg.id}
+              data-incoming-id={!isSender && currentUser && needsReceipt(msg, currentUser.id, 'read') ? msg.id : undefined}
               onMouseEnter={() => setHoveredMsgId(msg.id)}
               onMouseLeave={() => {
                 setHoveredMsgId(null);
@@ -281,11 +316,13 @@ export const MessageList: React.FC<MessageListProps> = ({
                     <span>{formatMessageTime(msg.createdAt)}</span>
                     {msg.isEdited && <span>({t('edited')})</span>}
                     {isSender && (
-                      isSending ? (
-                        <Clock className="w-3 h-3 text-white/70 animate-pulse" />
-                      ) : (
-                        <CheckCheck className="w-3.5 h-3.5 text-white/95" />
-                      )
+                      <span className="inline-flex items-center gap-1 text-white/95" data-status={msg.status ?? 'sent'}>
+                        {isSending ? <Clock className="w-3 h-3 animate-pulse" />
+                          : msg.status === 'read' || msg.status === 'delivered'
+                            ? <CheckCheck className="w-3.5 h-3.5" />
+                            : <Check className="w-3.5 h-3.5" />}
+                        {receiptLabel}{isGroup && receiptCount ? ' (' + receiptCount + ')' : ''}
+                      </span>
                     )}
                   </div>
                 </div>

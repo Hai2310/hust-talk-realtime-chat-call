@@ -164,12 +164,13 @@ export const api = {
     content: string,
     type: 'text' | 'image' | 'file' | 'audio' = 'text',
     attachments?: Attachment[],
-    replyTo?: { id: string; senderName: string; content: string }
+    replyTo?: { id: string; senderName: string; content: string },
+    clientId?: string,
   ): Promise<Message> {
     const res = await apiFetch(`/api/conversations/${conversationId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, type, attachments, replyTo }),
+      body: JSON.stringify({ content, type, attachments, replyTo, clientId }),
     });
     const data = await readJson<{ message: Message }>(res);
     return data.message;

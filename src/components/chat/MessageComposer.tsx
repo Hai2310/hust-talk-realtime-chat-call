@@ -85,7 +85,8 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pickerRef = useRef<HTMLDivElement | null>(null);
-  const typingTimeoutRef = useRef<any>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(typingTimeoutRef.current), []);
 
   // Stop recording & close picker when conversation changes
   useEffect(() => {
@@ -118,12 +119,17 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     setContent(val);
 
     const now = Date.now();
-    if (val.trim() && now - lastTypingEmitRef.current > 1200) {
+    clearTimeout(typingTimeoutRef.current);
+    if (!val.trim()) {
+      lastTypingEmitRef.current = 0;
+      onTyping(false);
+      return;
+    }
+    if (now - lastTypingEmitRef.current > 1200) {
       lastTypingEmitRef.current = now;
       onTyping(true);
     }
 
-    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = setTimeout(() => {
       onTyping(false);
     }, 2000);
@@ -151,6 +157,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     // Instantly clear content and retain focus for continuous fast messaging
     setContent('');
     onCancelReply();
+    lastTypingEmitRef.current = 0;
     onTyping(false);
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
 

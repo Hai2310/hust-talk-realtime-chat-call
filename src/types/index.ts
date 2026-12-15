@@ -1,3 +1,5 @@
+import type { ReceiptState } from '../../shared/receipts';
+
 export type UserStatus = 'online' | 'away' | 'busy' | 'offline';
 
 export interface User {
@@ -29,7 +31,7 @@ export interface Reaction {
   userName: string;
 }
 
-export interface Message {
+export interface Message extends ReceiptState {
   id: string;
   conversationId: string;
   senderId: string;
@@ -47,7 +49,7 @@ export interface Message {
   isPinned?: boolean;
   isEdited?: boolean;
   createdAt: string;
-  status?: 'sending' | 'sent' | 'delivered' | 'read';
+  clientId?: string;
 }
 
 export type ConversationType = 'direct' | 'group';

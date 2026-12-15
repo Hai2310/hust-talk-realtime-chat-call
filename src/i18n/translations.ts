@@ -39,6 +39,11 @@ export const vi = {
   startNewChatPrompt: 'Bắt đầu cuộc trò chuyện với bạn bè hoặc giảng viên!',
   pinned: 'Đã ghim',
   typing: 'đang soạn tin nhắn...',
+  messageSending: 'Đang gửi',
+  messageSent: 'Đã gửi',
+  messageDelivered: 'Đã nhận',
+  messageRead: 'Đã xem',
+  messageFailed: 'Gửi thất bại',
   typingMany: 'đang soạn tin nhắn...',
   you: 'Bạn',
 
@@ -255,6 +260,11 @@ export const en: typeof vi = {
   startNewChatPrompt: 'Start chatting with classmates or faculty!',
   pinned: 'Pinned',
   typing: 'is typing...',
+  messageSending: 'Sending',
+  messageSent: 'Sent',
+  messageDelivered: 'Delivered',
+  messageRead: 'Seen',
+  messageFailed: 'Send failed',
   typingMany: 'are typing...',
   you: 'You',
 

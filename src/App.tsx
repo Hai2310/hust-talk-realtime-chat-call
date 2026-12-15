@@ -7,7 +7,9 @@ import {
   disconnectSocket,
   joinConversationRoom,
   leaveConversationRoom,
+  sendReceipts,
 } from './services/socket';
+import { needsReceipt, recordReceipt, type ReceiptKind } from '../shared/receipts';
 import { WebRTCManager } from './services/webrtc';
 import { soundEffects } from './services/soundEffects';
 
@@ -36,6 +38,21 @@ import { HustOfficialLogo } from './components/common/HustOfficialLogo';
 
 import { ArrowLeft, Sparkles, GraduationCap, MessageSquare } from 'lucide-react';
 
+// Confirm exactly one local bubble even when identical texts arrive out of order.
+function confirmMessage(previous: Message[], sent: Message, clientId = sent.clientId) {
+  const pending = previous.findIndex((m) =>
+    m.status === 'sending' && m.id === clientId &&
+    m.senderId === sent.senderId && m.conversationId === sent.conversationId
+  );
+  if (previous.some((m) => m.id === sent.id)) {
+    return pending < 0 ? previous : previous.filter((_, index) => index !== pending);
+  }
+  if (pending < 0) return [...previous, sent];
+  const next = [...previous];
+  next[pending] = sent;
+  return next;
+}
+
 function HustMessApp() {
   const { t } = useLanguage();
 
@@ -58,7 +75,8 @@ function HustMessApp() {
   knownConversations.current = conversations;
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set(['user-1', 'user-2', 'user-5']));
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
-  const [typingMap, setTypingMap] = useState<Record<string, string>>({}); // convId -> typing string
+  const awaitingConfirmation = useRef(new Set<string>());
+  const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
 
   // Navigation tab
   const [activeNavTab, setActiveNavTab] = useState<NavTab>('messages');
@@ -142,7 +160,6 @@ function HustMessApp() {
     let cancelled = false;
     const roomId = activeConversationId;
     const socket = getSocket();
-    setConversations((previous) => previous.map((room) => room.id === roomId ? { ...room, unreadCount: 0 } : room));
 
     const loadRoom = async () => {
       try {
@@ -152,7 +169,15 @@ function HustMessApp() {
         setNextBefore(history.nextBefore);
         setMessages((previous) => {
           const byId = new Map(previous.filter((item) => item.conversationId === roomId).map((item) => [item.id, item]));
-          for (const item of history.messages) byId.set(item.id, item);
+          for (const item of history.messages) {
+            if (item.clientId && byId.get(item.clientId)?.senderId === item.senderId) byId.delete(item.clientId);
+            // A newer socket receipt may have arrived while history was in flight.
+            const known = byId.get(item.id);
+            let merged = item;
+            for (const id of known?.deliveredTo ?? []) merged = recordReceipt(merged, id, 'delivered');
+            for (const id of known?.readBy ?? []) merged = recordReceipt(merged, id, 'read');
+            byId.set(item.id, merged);
+          }
           return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
         });
       } catch (error) {
@@ -189,6 +214,58 @@ function HustMessApp() {
     }
   };
 
+  // The sidebar receives previews even for rooms that aren't open.
+  useEffect(() => {
+    if (!currentUser) return;
+    const userId = currentUser.id;
+    const pending = new Map<string, Set<string>>();
+    function collect(message?: Message) {
+      if (!message || !needsReceipt(message, userId, 'delivered')) return;
+      const ids = pending.get(message.conversationId) ?? new Set<string>();
+      ids.add(message.id);
+      pending.set(message.conversationId, ids);
+    }
+    for (const room of conversations) collect(room.lastMessage);
+    messages.forEach(collect);
+    for (const [roomId, ids] of pending) sendReceipts(roomId, [...ids], 'delivered');
+  }, [currentUser, conversations, messages]);
+
+  // Each typist expires independently, even when a tab closes without typing:stop.
+  useEffect(() => {
+    setTypingUsers({});
+    if (!activeConversationId || !currentUser) return;
+    const socket = getSocket();
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    function stop({ conversationId, userId }: { conversationId: string; userId: string }) {
+      if (conversationId !== activeConversationId || !timers.has(userId)) return;
+      clearTimeout(timers.get(userId));
+      timers.delete(userId);
+      setTypingUsers((prev) => {
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
+    }
+    function start(data: { conversationId: string; userId: string; userName: string }) {
+      if (data.conversationId !== activeConversationId || data.userId === currentUser?.id) return;
+      clearTimeout(timers.get(data.userId));
+      timers.set(data.userId, setTimeout(() => stop(data), 3500));
+      setTypingUsers((prev) => ({ ...prev, [data.userId]: data.userName }));
+    }
+    socket.on('typing:started', start);
+    socket.on('typing:stopped', stop);
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      socket.off('typing:started', start);
+      socket.off('typing:stopped', stop);
+    };
+  }, [activeConversationId, currentUser?.id]);
+
+  const typists = Object.values(typingUsers);
+  const typingText = typists.length
+    ? typists.join(', ') + ' ' + t(typists.length > 1 ? 'typingMany' : 'typing')
+    : null;
+
   // 3. Socket.io Real-time event subscriptions
   useEffect(() => {
     if (!currentUser) return;
@@ -212,8 +289,11 @@ function HustMessApp() {
     });
 
     socket.on('message:new', (message: Message) => {
+      if (message.clientId && message.senderId === currentUser.id) {
+        awaitingConfirmation.current.delete(message.clientId);
+      }
       if (openRoomId.current !== message.conversationId) return;
-      setMessages((previous) => previous.some((item) => item.id === message.id) ? previous : [...previous, message]);
+      setMessages((previous) => confirmMessage(previous, message));
       if (message.senderId !== currentUser.id) soundEffects.playMessageReceived();
     });
 
@@ -225,12 +305,11 @@ function HustMessApp() {
         const next = prev.map((c) => {
           if (c.id !== conversationId) return c;
           const incoming = lastMessage.senderId !== currentUser.id;
-          const isOpen = conversationId === activeConversationId;
           return {
             ...c,
             lastMessage,
             updatedAt: lastMessage.createdAt,
-            unreadCount: incoming && !isOpen ? (c.unreadCount || 0) + 1 : c.unreadCount || 0,
+            unreadCount: (c.unreadCount ?? 0) + (incoming ? 1 : 0),
           };
         });
         // Keep the most recently active conversation on top (pinned stay first)
@@ -249,13 +328,27 @@ function HustMessApp() {
     const refreshConversations = async () => {
       try {
         const rooms = await api.getConversations();
-        setConversations((previous) => rooms.map((room) => ({
-          ...room, unreadCount: previous.find((item) => item.id === room.id)?.unreadCount ?? 0,
-        })));
+        if (socket.connected) setConversations(rooms);
       } catch (error) {
         console.error('[Conversation refresh]', error);
       }
     };
+    socket.on('connect', refreshConversations);
+    socket.on('conversation:unread', ({ conversationId, unreadCount }) => {
+      setConversations((prev) => prev.map((room) =>
+        room.id === conversationId ? { ...room, unreadCount } : room));
+    });
+    socket.on('message:receipts', ({ conversationId, userId, kind, messageIds }: {
+      conversationId: string; userId: string; kind: ReceiptKind; messageIds: string[];
+    }) => {
+      const ids = new Set(messageIds);
+      const update = (message: Message) => ids.has(message.id) && message.conversationId === conversationId
+        ? recordReceipt(message, userId, kind) : message;
+      if (openRoomId.current === conversationId) setMessages((prev) => prev.map(update));
+      setConversations((prev) => prev.map((room) =>
+        room.id === conversationId && room.lastMessage
+          ? { ...room, lastMessage: update(room.lastMessage) } : room));
+    });
     socket.on('conversation:new', refreshConversations);
     socket.on('conversation:changed', refreshConversations);
     socket.on('conversation:removed', ({ conversationId }) => {
@@ -285,22 +378,6 @@ function HustMessApp() {
     // Message deleted
     socket.on('message:deleted', ({ messageId }) => {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
-    });
-
-    // Typing indicators
-    socket.on('typing:started', ({ conversationId, userName }) => {
-      setTypingMap((prev) => ({
-        ...prev,
-        [conversationId]: `${userName} ${t('typing')}`,
-      }));
-    });
-
-    socket.on('typing:stopped', ({ conversationId }) => {
-      setTypingMap((prev) => {
-        const next = { ...prev };
-        delete next[conversationId];
-        return next;
-      });
     });
 
     // WebRTC Signaling: Incoming Call
@@ -410,6 +487,9 @@ function HustMessApp() {
     }
 
     return () => {
+      socket.off('connect', refreshConversations);
+      socket.off('conversation:unread');
+      socket.off('message:receipts');
       socket.off('presence:update');
       socket.off('conversation:updated');
       socket.off('conversation:new');
@@ -422,8 +502,6 @@ function HustMessApp() {
       socket.off('message:reaction_updated');
       socket.off('message:pin_updated');
       socket.off('message:deleted');
-      socket.off('typing:started');
-      socket.off('typing:stopped');
       socket.off('call:incoming');
       socket.off('call:accepted');
       socket.off('call:rejected');
@@ -463,6 +541,14 @@ function HustMessApp() {
     : null;
   const isPartnerOnline = partnerMember ? onlineUserIds.has(partnerMember.userId) : false;
 
+  // Preview the pending message without overwriting the last saved preview on failure.
+  const latest = messages.at(-1);
+  const sidebarConversations = latest?.status === 'sending'
+    ? conversations.map((room) => room.id === latest.conversationId
+      ? { ...room, lastMessage: latest, updatedAt: latest.createdAt }
+      : room)
+    : conversations;
+
   const handleSendMessage = async (
     content: string,
     type: 'text' | 'image' | 'file' | 'audio' = 'text',
@@ -472,15 +558,39 @@ function HustMessApp() {
     const roomId = activeConversationId;
     if (!roomId || !currentUser) return;
     setChatError('');
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const optimisticMsg: Message = {
+      id: tempId,
+      conversationId: roomId,
+      senderId: currentUser.id,
+      senderName: currentUser.name,
+      senderAvatar: currentUser.avatar,
+      content,
+      type,
+      attachments,
+      replyTo,
+      createdAt: new Date().toISOString(),
+      status: 'sending',
+    };
+    awaitingConfirmation.current.add(tempId);
+    setMessages((previous) => [...previous, optimisticMsg]);
+    soundEffects.playMessageSent();
+
     try {
-      const sent = await api.sendMessage(roomId, content, type, attachments, replyTo);
+      const sent = await api.sendMessage(roomId, content, type, attachments, replyTo, tempId);
       if (openRoomId.current === roomId) {
-        setMessages((previous) => previous.some((message) => message.id === sent.id) ? previous : [...previous, sent]);
+        setMessages((previous) => confirmMessage(previous, sent, tempId));
       }
-      soundEffects.playMessageSent();
     } catch (error) {
-      if (openRoomId.current === roomId) setChatError(error instanceof Error ? error.message : String(error));
+      // A successful socket echo can precede a lost HTTP response.
+      if (!awaitingConfirmation.current.has(tempId)) return;
+      if (openRoomId.current === roomId) {
+        setMessages((previous) => previous.filter((item) => item.id !== tempId));
+        setChatError(t('messageFailed') + ' — ' + (error instanceof Error ? error.message : String(error)));
+      }
       throw error;
+    } finally {
+      awaitingConfirmation.current.delete(tempId);
     }
   };
 
@@ -488,18 +598,7 @@ function HustMessApp() {
   const handleTyping = (isTyping: boolean) => {
     if (!activeConversationId || !currentUser) return;
     const socket = getSocket();
-    if (isTyping) {
-      socket.emit('typing:start', {
-        conversationId: activeConversationId,
-        userId: currentUser.id,
-        userName: currentUser.name,
-      });
-    } else {
-      socket.emit('typing:stop', {
-        conversationId: activeConversationId,
-        userId: currentUser.id,
-      });
-    }
+    socket.volatile.emit(isTyping ? 'typing:start' : 'typing:stop', { conversationId: activeConversationId });
   };
 
   async function prepareCallMedia(callType: 'audio' | 'video') {
@@ -585,6 +684,7 @@ function HustMessApp() {
 
   const handleLogout = () => {
     if (activeCall) handleEndCall();
+    awaitingConfirmation.current.clear();
     api.logout();
     disconnectSocket();
     setShowSettings(false);
@@ -661,7 +761,7 @@ function HustMessApp() {
           if (tab === 'messages') setShowMobileChat(false);
         }}
         currentUser={currentUser}
-        unreadCount={0}
+        unreadCount={conversations.reduce((sum, room) => sum + (room.unreadCount ?? 0), 0)}
         onOpenProfile={() => setShowProfile(true)}
         onOpenSettings={() => setShowSettings(true)}
         onLogout={handleLogout}
@@ -674,7 +774,7 @@ function HustMessApp() {
           {/* Conversation Sidebar */}
           <div className={(showMobileChat && activeConversation ? 'hidden' : 'flex flex-1') + ' md:flex md:flex-none min-w-0'}>
           <ConversationSidebar
-            conversations={conversations}
+            conversations={sidebarConversations}
             activeConversationId={activeConversationId}
             onSelectConversation={(id) => { setActiveConversationId(id); setShowMobileChat(true); }}
             onOpenNewChat={() => setShowNewChat(true)}
@@ -700,7 +800,7 @@ function HustMessApp() {
                   currentUser={currentUser}
                   allUsers={allUsers}
                   isPartnerOnline={isPartnerOnline}
-                  typingText={typingMap[activeConversation.id] || null}
+                  typingText={typingText}
                   onStartVoiceCall={() => {
                     if (partnerUser) {
                       handleStartCall(partnerUser, 'audio');
