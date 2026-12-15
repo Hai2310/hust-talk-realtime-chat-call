@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { Server as SocketIOServer } from 'socket.io';
 import { apiRouter } from './server/api';
-import { authRouter, userFromToken } from './server/auth';
+import { authRouter, bearerToken, userFromToken } from './server/auth';
 import { createContext } from './server/context';
 import { firebaseConfig } from './server/firebase';
 import { setupRealtime } from './server/realtime';
@@ -29,6 +29,11 @@ const ctx = createContext(io, store);
 setupRealtime(ctx);
 
 app.disable('x-powered-by');
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
 app.use(express.json({ limit: '256kb' }));
 
 // Uploaded files are untrusted: never let them run as a page on this origin.
@@ -58,7 +63,7 @@ app.get('/api/health', (_req, res) => {
 });
 app.get('/api/config', (req, res) => {
   // TURN credentials cost money: only signed-in users get them
-  const signedIn = !!userFromToken(ctx, req.header('authorization')?.replace(/^Bearer /, ''));
+  const signedIn = !!userFromToken(ctx, bearerToken(req));
   res.json({ iceServers: signedIn ? iceServers() : [], firebase: firebaseConfig(), demo: process.env.SEED_DEMO !== 'false' });
 });
 app.use('/api/auth', authRouter(ctx));

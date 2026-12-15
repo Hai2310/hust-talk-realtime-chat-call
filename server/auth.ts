@@ -6,7 +6,11 @@ import type { Context } from './context';
 import { firebaseConfig, verifyFirebaseToken } from './firebase';
 import { hashPassword, newId, verifyPassword, type StoredUser } from './store';
 
-export const tokenKey = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
+export function tokenKey(token: string){
+  const hash = crypto.createHash('sha256');
+  hash.update(token);
+  return hash.digest('hex');
+}
 
 export interface AuthedRequest extends Request {
   user: StoredUser;
@@ -14,13 +18,20 @@ export interface AuthedRequest extends Request {
 }
 
 export function userFromToken(ctx: Context, token?: string): StoredUser | undefined {
-  if (!token) return undefined;
+  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return undefined;
   const userId = ctx.db.sessions[tokenKey(token)];
   return userId ? ctx.findUser(userId) : undefined;
 }
 
+export function revokeSession(ctx: Context, key: string) {
+  delete ctx.db.sessions[key];
+  ctx.io.in(`session:${key}`).disconnectSockets(true);
+}
+
+export const bearerToken = (req: Request) => req.header('authorization')?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1];
+
 export const requireAuth = (ctx: Context) => (req: Request, res: Response, next: NextFunction) => {
-  const token = req.header('authorization')?.replace(/^Bearer /, '');
+  const token = bearerToken(req);
   const user = userFromToken(ctx, token);
   if (!user) return res.status(401).json({ error: 'unauthorized' });
   Object.assign(req, { user, token });
@@ -127,14 +138,15 @@ export function authRouter(ctx: Context) {
       // Anyone could have registered this address with a password. Google proves who owns it,
       // so drop that password and its sessions.
       delete user.passwordHash;
-      for (const [key, id] of Object.entries(db.sessions)) if (id === user.id) delete db.sessions[key];
+      for (const [key, id] of Object.entries(db.sessions)) if (id === user.id) revokeSession(ctx, key);
       user.emailVerified = true;
     }
     startSession(res, user);
   });
 
   router.post('/logout', requireAuth(ctx), (req, res) => {
-    delete db.sessions[tokenKey((req as AuthedRequest).token)];
+    const { token } = req as AuthedRequest;
+    revokeSession(ctx, tokenKey(token));
     save();
     res.json({ ok: true });
   });

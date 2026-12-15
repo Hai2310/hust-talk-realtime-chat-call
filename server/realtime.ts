@@ -1,7 +1,7 @@
 // Socket.IO: presence, typing, 1:1 call state machine and mesh group meetings.
 import type { Socket } from 'socket.io';
 import type { CallKind, CallStatus, MediaState, SignalData } from '../src/types';
-import { userFromToken } from './auth';
+import { tokenKey, userFromToken } from './auth';
 import type { Context } from './context';
 import { newId, now } from './store';
 
@@ -105,12 +105,19 @@ export function setupRealtime(ctx: Context) {
     const user = userFromToken(ctx, socket.handshake.auth?.token);
     if (!user) return next(new Error('unauthorized'));
     socket.data.userId = user.id;
+    socket.data.sessionKey = tokenKey(socket.handshake.auth.token);
     next();
   });
 
   io.on('connection', (socket: Socket) => {
     const userId: string = socket.data.userId;
-    socket.join(['authed', `user:${userId}`]);
+    const key = socket.data.sessionKey;
+    // kiểm tra xem phiên đăng nhập còn tồn tại và thuộc đúng người dùng không
+    if (ctx.db.sessions[key] !== userId) {
+      socket.disconnect(true);
+      return;
+    }
+    socket.join(['authed', `user:${userId}`, `session:${key}`]);
     if (!online.has(userId)) online.set(userId, new Set());
     online.get(userId)!.add(socket.id);
     const self = ctx.findUser(userId);

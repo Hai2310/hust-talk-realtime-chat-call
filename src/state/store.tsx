@@ -135,7 +135,12 @@ function useStore(initial: Bootstrap, onSignedOut: () => void) {
           console.warn(err);
         }
       },
-      disconnect: () => {
+      disconnect: (reason: string) => {
+        if (reason === 'io server disconnect') {
+          session.clear();
+          onSignedOut();
+          return;
+        }
         dropped = true;
         setConnected(false);
       },
