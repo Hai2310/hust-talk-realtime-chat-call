@@ -7,7 +7,7 @@ Lỗi trả về `{ "error": "<mã>" }`. Người không phải thành viên nh�
 | --- | --- | --- |
 | GET | `/api/health`, `/api/config` | Tình trạng; ICE server, cấu hình Firebase, có tài khoản mẫu không |
 | POST | `/api/auth/login` | `{ identifier, password }` (email hoặc MSSV) |
-| POST | `/api/auth/register` | `{ name, mssv, email, password, faculty }` |
+| POST | `/api/auth/register` | `{ name, mssv, email, password, faculty }`. Mật khẩu từ 8 ký tự. Sai thì `400 { error: 'validation', fields: { <trường>: <mã lỗi> } }` (ví dụ `emailInUse`, `passwordTooShort`) |
 | POST | `/api/auth/google` | `{ credential }`: ID token của Firebase |
 | POST | `/api/auth/logout` | Hủy phiên |
 | GET | `/api/bootstrap` | Tôi, người dùng, hội thoại, thông báo, cuộc gọi |
@@ -20,7 +20,7 @@ Lỗi trả về `{ "error": "<mã>" }`. Người không phải thành viên nh�
 | POST | `/api/conversations/:id/members` | Thêm thành viên |
 | PATCH | `/api/conversations/:id/members/:userId` | Đổi vai trò (chỉ trưởng nhóm) |
 | DELETE | `/api/conversations/:id/members/:userId` | Xóa thành viên hoặc tự rời |
-| GET | `/api/conversations/:id/messages` | Lịch sử |
+| GET | `/api/conversations/:id/messages` | Lịch sử, mới nhất trước. `?limit=` (1–100, mặc định 40) và `?before=<id tin>` để lấy trang cũ hơn; trả `{ messages, hasMore }` |
 | POST | `/api/conversations/:id/messages` | `content`, `attachments`, `replyToId`, `forwardOfId`, `clientId`, `type` |
 | POST | `/api/conversations/:id/read` | Đã xem |
 | PATCH | `/api/messages/:id` | Sửa tin chữ của mình |

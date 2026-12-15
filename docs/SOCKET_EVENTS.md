@@ -6,6 +6,7 @@ Kết nối với `auth: { token }`; thiếu token hợp lệ bị từ chối.
 
 | Sự kiện | Khi nào |
 | --- | --- |
+| `message:delivered` | `{ conversationId, messageId, userId }`: thiết bị của người nhận đã nhận tin (ngay khi online, hoặc khi họ kết nối lại) |
 | `message:new`, `message:updated` | Tin mới; sửa, thu hồi, cảm xúc, ghim |
 | `conversation:upsert`, `conversation:removed`, `conversation:read` | Hội thoại đổi, bị xóa khỏi nhóm, có người đã xem |
 | `user:updated` | Hồ sơ hoặc trạng thái trực tuyến |

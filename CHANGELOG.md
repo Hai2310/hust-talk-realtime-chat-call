@@ -15,6 +15,11 @@
 - Sửa, thu hồi, chuyển tiếp, đã xem, nhắc tên, tìm trong tin nhắn, quản lý nhóm, thông báo, đổi mật khẩu.
 - Biến `DATA_DIR`, `UPLOADS_DIR`, `SEED_DEMO`, `STUN_URL`, `TURN_*`.
 - Đăng nhập Google qua Firebase Authentication (`FIREBASE_*`).
+- Trạng thái "Đã nhận" cho tin nhắn (sự kiện `message:delivered`), kể cả tin gửi lúc người nhận offline.
+- Tải lịch sử theo trang (`limit`, `before`) và nút "Xem tin cũ hơn".
+- Đăng ký báo lỗi theo từng ô; mật khẩu tối thiểu 8 ký tự.
+- `npm test` và thư mục `shared/` dùng chung giữa client và server.
+- `render.yaml` và `docs/DEPLOY.md` để chạy trên Render hoặc qua Cloudflare Tunnel.
 
 ### Thêm
 - Dịch vụ client: Socket.IO singleton, `WebRTCManager`, hiệu ứng âm thanh Web Audio.

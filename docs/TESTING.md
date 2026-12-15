@@ -1,6 +1,6 @@
 # Kiểm thử thủ công
 
-Chưa có test tự động trong repo. `npm run lint` kiểm tra kiểu. Mở hai tab với hai tài khoản mẫu.
+`npm test` chạy các test Node (`tests/*.test.ts`): trạng thái đã nhận của tin và kiểm tra đăng ký theo từng trường. `npm run lint` kiểm tra kiểu. Mở hai tab với hai tài khoản mẫu.
 
 - [ ] Sai mật khẩu bị từ chối; đăng ký, đăng xuất, đăng nhập lại.
 - [ ] Gửi tin, đang nhập, đã xem, số chưa đọc.

@@ -11,6 +11,7 @@
 | [I18N.md](I18N.md) | Đa ngôn ngữ |
 | [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) | Màu sắc, phông chữ, UI |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Hướng dẫn phát triển |
+| [DEPLOY.md](DEPLOY.md) | Triển khai: Cloudflare Tunnel, Render |
 | [TESTING.md](TESTING.md) | Kiểm thử thủ công |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Xử lý sự cố |
 | [SECURITY.md](SECURITY.md) | Bảo mật và giới hạn |
