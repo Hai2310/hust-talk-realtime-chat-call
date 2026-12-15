@@ -33,7 +33,7 @@ export const vi = {
 
   err_bad_credentials: 'Sai tài khoản hoặc mật khẩu.',
   err_missing_fields: 'Điền đủ các ô, email phải đúng định dạng.',
-  err_weak_password: 'Mật khẩu cần ít nhất 6 ký tự.',
+  err_weak_password: 'Mật khẩu cần ít nhất 8 ký tự và tối đa 72 byte.',
   err_password_mismatch: 'Hai mật khẩu chưa khớp.',
   err_email_taken: 'Email này đã có tài khoản.',
   err_mssv_taken: 'MSSV này đã được đăng ký.',
@@ -291,7 +291,7 @@ export const en: typeof vi = {
 
   err_bad_credentials: 'Wrong account or password.',
   err_missing_fields: 'Fill in every field with a valid email.',
-  err_weak_password: 'Use at least 6 characters.',
+  err_weak_password: 'Use at least 8 characters and at most 72 bytes.',
   err_password_mismatch: 'The passwords do not match.',
   err_email_taken: 'This email already has an account.',
   err_mssv_taken: 'This ID is already registered.',

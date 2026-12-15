@@ -4,7 +4,8 @@ import path from 'path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import type { Attachment, Message, SystemEvent } from '../src/types';
-import { requireAuth, text, tokenKey, type AuthedRequest } from './auth';
+import { MIN_REGISTER_PASSWORD_LENGTH } from '../shared/registration';
+import { requireAuth, revokeSession, text, tokenKey, type AuthedRequest } from './auth';
 import type { Context } from './context';
 import { hashPassword, newId, now, verifyPassword, type StoredConversation } from './store';
 import { removeFromMeeting } from './realtime';
@@ -38,7 +39,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
   };
 
   const canManage = (conv: StoredConversation, userId: string) =>
-    conv.type === 'group' && ctx.memberOf(conv, userId)?.role !== 'member';
+    conv.type === 'group' && ['owner', 'admin'].includes(ctx.memberOf(conv, userId)?.role ?? '');
 
   const system = (conv: StoredConversation, senderId: string, event: SystemEvent, extra: { targetIds?: string[]; value?: string } = {}) =>
     ctx.addMessage(conv, { senderId, type: 'system', content: '', system: { event, ...extra } });
@@ -75,16 +76,16 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
 
   router.post('/me/password', (req, res) => {
     const user = me(req);
-    const next = String(req.body.next || '');
-    if (!verifyPassword(String(req.body.current || ''), user.passwordHash)) {
+    const next = typeof req.body?.next === 'string' ? req.body.next : '';
+    if (!verifyPassword(String(req.body?.current || ''), user.passwordHash)) {
       return res.status(400).json({ error: 'bad_credentials' });
     }
-    if (next.length < 6 || next.length > 200) return res.status(400).json({ error: 'weak_password' });
+    if (next.length < MIN_REGISTER_PASSWORD_LENGTH || new TextEncoder().encode(next).length > 72) return res.status(400).json({ error: 'weak_password' });
     user.passwordHash = hashPassword(next);
     // Sign out every other device
     const current = tokenKey((req as AuthedRequest).token);
     for (const [key, id] of Object.entries(db.sessions)) {
-      if (id === user.id && key !== current) delete db.sessions[key];
+      if (id === user.id && key !== current) revokeSession(ctx, key);
     }
     save();
     res.json({ ok: true });

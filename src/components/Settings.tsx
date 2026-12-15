@@ -1,3 +1,4 @@
+import { MIN_REGISTER_PASSWORD_LENGTH } from '../../shared/registration';
 import React, { useRef, useState } from 'react';
 import { Camera, LogOut } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -142,7 +143,7 @@ export function SettingsView() {
             </div>
             <div>
               <label className="label" htmlFor="p-new">{t('newPassword')}</label>
-              <input id="p-new" type="password" autoComplete="new-password" required minLength={6} className="field" value={passwords.next} onChange={(e) => setPasswords({ ...passwords, next: e.target.value })} />
+              <input id="p-new" type="password" autoComplete="new-password" required minLength={MIN_REGISTER_PASSWORD_LENGTH} className="field" value={passwords.next} onChange={(e) => setPasswords({ ...passwords, next: e.target.value })} />
             </div>
             <button className="btn btn-outline">{t('changePassword')}</button>
           </form>
