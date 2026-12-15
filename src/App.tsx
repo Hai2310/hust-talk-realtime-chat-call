@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { User, Conversation, Message, Attachment } from './types';
 import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
-import { api } from './services/api';
+import { api, type RegisterInput } from './services/api';
 import {
   getSocket,
-  joinUserSocket,
+  disconnectSocket,
   joinConversationRoom,
   leaveConversationRoom,
 } from './services/socket';
@@ -34,7 +34,7 @@ import { ActiveCallModal } from './components/calls/ActiveCallModal';
 import { GroupMeetingModal } from './components/calls/GroupMeetingModal';
 import { HustOfficialLogo } from './components/common/HustOfficialLogo';
 
-import { Sparkles, GraduationCap, MessageSquare } from 'lucide-react';
+import { ArrowLeft, Sparkles, GraduationCap, MessageSquare } from 'lucide-react';
 
 function HustMessApp() {
   const { t } = useLanguage();
@@ -45,6 +45,17 @@ function HustMessApp() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const [showMobileChat, setShowMobileChat] = useState(false);
+  const openRoomId = useRef(activeConversationId);
+  const callInProgress = useRef(false);
+  const pendingCallSignal = useRef<{ event: string; data: object } | null>(null);
+  const ringingCallId = useRef<string | null>(null);
+  openRoomId.current = activeConversationId;
+  const knownConversations = useRef(conversations);
+  knownConversations.current = conversations;
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set(['user-1', 'user-2', 'user-5']));
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
   const [typingMap, setTypingMap] = useState<Record<string, string>>({}); // convId -> typing string
@@ -88,64 +99,100 @@ function HustMessApp() {
   const [callAnswered, setCallAnswered] = useState(false);
   const [callNotice, setCallNotice] = useState<string | null>(null);
 
-  // 1. Initial Load: User & Conversations & All Users
+  async function loadChatSession(user?: User) {
+    const token = api.getToken();
+    if (!token) return;
+
+    const [me, userList, rooms] = await Promise.all([
+      user ?? api.getMe(),
+      api.getUsers(),
+      api.getConversations(),
+    ]);
+
+    if (api.getToken() !== token) return;
+    setAllUsers(userList);
+    setOnlineUserIds(new Set(userList.filter((user) => user.status === 'online').map((user) => user.id)));
+    setConversations(rooms);
+    setActiveConversationId(rooms[0]?.id ?? null);
+    setCurrentUser(me);
+
+    void api.getCallHistory()
+      .then((history) => {
+        if (api.getToken() === token && history.success) setCallHistory(history.calls);
+      })
+      .catch(console.error);
+  }
+
   useEffect(() => {
-    async function initData() {
-      if (api.isLoggedOut()) return;
-      try {
-        const [me, userList] = await Promise.all([api.getMe(), api.getUsers()]);
-        setCurrentUser(me);
-        setAllUsers(userList);
-
-        const convs = await api.getConversations(me.id);
-        setConversations(convs);
-        if (convs.length > 0 && !activeConversationId) {
-          setActiveConversationId(convs[0].id);
-        }
-
-        const history = await api.getCallHistory();
-        if (history.success) {
-          setCallHistory(history.calls);
-        }
-      } catch (err) {
-        console.error('[HustMess] Initialization error:', err);
-      }
+    if (api.getToken()) {
+      void loadChatSession().catch((error) => {
+        console.error('[HustMess] Initialization error:', error);
+      });
     }
-    initData();
   }, []);
 
-  // 2. Load messages whenever activeConversationId changes
   useEffect(() => {
+    setMessages([]);
+    setReplyToMessage(null);
+    setNextBefore(null);
+    setLoadingOlder(false);
+    setChatError('');
     if (!activeConversationId) return;
 
     let cancelled = false;
-    setMessages([]);
-    setReplyToMessage(null);
-    setConversations((prev) =>
-      prev.map((c) => (c.id === activeConversationId && c.unreadCount ? { ...c, unreadCount: 0 } : c))
-    );
+    const roomId = activeConversationId;
+    const socket = getSocket();
+    setConversations((previous) => previous.map((room) => room.id === roomId ? { ...room, unreadCount: 0 } : room));
 
-    joinConversationRoom(activeConversationId);
-    api
-      .getMessages(activeConversationId)
-      .then((msgs) => {
-        // Ignore a slow response that arrives after the user switched conversation
-        if (!cancelled) setMessages(msgs);
-      })
-      .catch((err) => console.error('[HustMess] Load messages error:', err));
+    const loadRoom = async () => {
+      try {
+        await joinConversationRoom(roomId);
+        const history = await api.getMessages(roomId);
+        if (cancelled) return;
+        setNextBefore(history.nextBefore);
+        setMessages((previous) => {
+          const byId = new Map(previous.filter((item) => item.conversationId === roomId).map((item) => [item.id, item]));
+          for (const item of history.messages) byId.set(item.id, item);
+          return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        });
+      } catch (error) {
+        if (!cancelled) setChatError(error instanceof Error ? error.message : String(error));
+      }
+    };
+
+    socket.on('connect', loadRoom);
+    if (socket.connected) void loadRoom();
 
     return () => {
       cancelled = true;
-      leaveConversationRoom(activeConversationId);
+      socket.off('connect', loadRoom);
+      leaveConversationRoom(roomId);
     };
   }, [activeConversationId]);
+
+  const loadOlderMessages = async () => {
+    const roomId = activeConversationId;
+    if (!roomId || !nextBefore || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const history = await api.getMessages(roomId, nextBefore);
+      if (openRoomId.current !== roomId) return;
+      setNextBefore(history.nextBefore);
+      setMessages((previous) => {
+        const known = new Set(previous.map((message) => message.id));
+        return [...history.messages.filter((message) => !known.has(message.id)), ...previous];
+      });
+    } catch (error) {
+      if (openRoomId.current === roomId) setChatError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (openRoomId.current === roomId) setLoadingOlder(false);
+    }
+  };
 
   // 3. Socket.io Real-time event subscriptions
   useEffect(() => {
     if (!currentUser) return;
     const socket = getSocket();
-
-    joinUserSocket(currentUser.id);
 
     // Presence update
     socket.on('presence:update', ({ userId, status }) => {
@@ -160,45 +207,21 @@ function HustMessApp() {
       );
     });
 
-    // New Message received
-    socket.on('message:new', (newMsg: Message) => {
-      if (newMsg.conversationId === activeConversationId) {
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === newMsg.id)) return prev;
+    socket.on('user:registered', (user: User) => {
+      setAllUsers((previous) => previous.some((item) => item.id === user.id) ? previous : [...previous, user]);
+    });
 
-          // Check if this matches our pending optimistic message
-          const optimisticIdx = prev.findIndex(
-            (m) =>
-              (m.id.startsWith('temp-') || m.status === 'sending') &&
-              m.senderId === newMsg.senderId &&
-              m.conversationId === newMsg.conversationId &&
-              m.content === newMsg.content
-          );
-
-          if (optimisticIdx !== -1) {
-            const copy = [...prev];
-            copy[optimisticIdx] = { ...newMsg, status: 'sent' };
-            return copy;
-          }
-
-          return [...prev, newMsg];
-        });
-      }
-
-      if (newMsg.senderId !== currentUser.id) {
-        soundEffects.playMessageReceived();
-      }
+    socket.on('message:new', (message: Message) => {
+      if (openRoomId.current !== message.conversationId) return;
+      setMessages((previous) => previous.some((item) => item.id === message.id) ? previous : [...previous, message]);
+      if (message.senderId !== currentUser.id) soundEffects.playMessageReceived();
     });
 
     // Sidebar preview + unread badge for every conversation of this user
     // (message:new only reaches the conversation that is currently open).
     socket.on('conversation:updated', ({ conversationId, lastMessage }) => {
-      let known = true;
+      if (!knownConversations.current.some((room) => room.id === conversationId)) void refreshConversations();
       setConversations((prev) => {
-        if (!prev.some((c) => c.id === conversationId)) {
-          known = false;
-          return prev;
-        }
         const next = prev.map((c) => {
           if (c.id !== conversationId) return c;
           const incoming = lastMessage.senderId !== currentUser.id;
@@ -217,17 +240,32 @@ function HustMessApp() {
         });
       });
 
-      if (!known) {
-        api.getConversations(currentUser.id).then(setConversations).catch(console.error);
-      }
       if (lastMessage.senderId !== currentUser.id && conversationId !== activeConversationId) {
         soundEffects.playMessageReceived();
       }
     });
 
     // Someone created a chat/group that includes us: reload to get per-user names
-    socket.on('conversation:new', () => {
-      api.getConversations(currentUser.id).then(setConversations).catch(console.error);
+    const refreshConversations = async () => {
+      try {
+        const rooms = await api.getConversations();
+        setConversations((previous) => rooms.map((room) => ({
+          ...room, unreadCount: previous.find((item) => item.id === room.id)?.unreadCount ?? 0,
+        })));
+      } catch (error) {
+        console.error('[Conversation refresh]', error);
+      }
+    };
+    socket.on('conversation:new', refreshConversations);
+    socket.on('conversation:changed', refreshConversations);
+    socket.on('conversation:removed', ({ conversationId }) => {
+      setConversations((previous) => previous.filter((room) => room.id !== conversationId));
+      if (openRoomId.current === conversationId) {
+        setActiveConversationId(null);
+        setShowMobileChat(false);
+        setIsInfoOpen(false);
+      }
+      setActiveGroupMeetingConv((room) => room?.id === conversationId ? null : room);
     });
 
     // Reaction update
@@ -272,17 +310,18 @@ function HustMessApp() {
         socket.emit('call:reject', { callId, callerUserId: caller.id });
         return;
       }
+      ringingCallId.current = callId;
       setIncomingCall({ callId, caller, callType, conversationId });
     });
 
     // Call Accepted by Callee (for Caller)
-    socket.on('call:accepted', async ({ callId, callee }) => {
+    socket.on('call:accepted', async ({ callId }) => {
       if (activeCall && activeCall.isCaller && activeCall.callId === callId) {
         setCallAnswered(true);
         // Send WebRTC offer
         try {
           const offer = await webrtcManagerRef.current.createOffer();
-          socket.emit('webrtc:offer', { targetUserId: callee.id, sdp: offer });
+          socket.emit('webrtc:offer', { callId, sdp: offer });
         } catch (err) {
           console.warn('[WebRTC] Error creating offer:', err);
         }
@@ -300,6 +339,7 @@ function HustMessApp() {
     // Call Ended (or cancelled before being answered) by partner
     socket.on('call:ended', ({ callId }) => {
       // Caller hung up while our phone was still ringing
+      if (ringingCallId.current === callId) ringingCallId.current = null;
       setIncomingCall((prev) => (prev && prev.callId === callId ? null : prev));
       if (activeCall && activeCall.callId === callId) {
         soundEffects.playCallEnd();
@@ -308,24 +348,33 @@ function HustMessApp() {
     });
 
     // Recipient has no open socket
-    socket.on('call:failed', () => {
+    socket.on('call:history-changed', () => {
+      void api.getCallHistory().then((history) => {
+        if (history.success) setCallHistory(history.calls);
+      }).catch(console.error);
+    });
+
+    socket.on('call:failed', ({ callId }) => {
+      if (activeCall?.callId !== callId) return;
       soundEffects.playCallEnd();
       setCallNotice(t('callUnavailable'));
       handleCloseCall();
     });
 
     // WebRTC Offer received (Callee side)
-    socket.on('webrtc:offer', async ({ sdp, fromUserId }) => {
+    socket.on('webrtc:offer', async ({ callId, sdp }) => {
+      if (activeCall?.callId !== callId) return;
       try {
         const answer = await webrtcManagerRef.current.handleOffer(sdp);
-        socket.emit('webrtc:answer', { targetUserId: fromUserId, sdp: answer });
+        socket.emit('webrtc:answer', { callId, sdp: answer });
       } catch (err) {
         console.warn('[WebRTC] Error handling offer:', err);
       }
     });
 
     // WebRTC Answer received (Caller side)
-    socket.on('webrtc:answer', async ({ sdp }) => {
+    socket.on('webrtc:answer', async ({ callId, sdp }) => {
+      if (activeCall?.callId !== callId) return;
       try {
         await webrtcManagerRef.current.handleAnswer(sdp);
       } catch (err) {
@@ -334,7 +383,8 @@ function HustMessApp() {
     });
 
     // ICE Candidate exchange
-    socket.on('webrtc:ice-candidate', async ({ candidate }) => {
+    socket.on('webrtc:ice-candidate', async ({ callId, candidate }) => {
+      if (activeCall?.callId !== callId) return;
       try {
         await webrtcManagerRef.current.addIceCandidate(candidate);
       } catch (err) {
@@ -346,16 +396,27 @@ function HustMessApp() {
     webrtcManagerRef.current.onIceCandidate = (candidate) => {
       if (activeCall) {
         socket.emit('webrtc:ice-candidate', {
-          targetUserId: activeCall.partner.id,
+          callId: activeCall.callId,
           candidate,
         });
       }
     };
 
+    if (!socket.active) socket.connect();
+    if (activeCall && pendingCallSignal.current) {
+      const { event, data } = pendingCallSignal.current;
+      pendingCallSignal.current = null;
+      socket.emit(event, data);
+    }
+
     return () => {
       socket.off('presence:update');
       socket.off('conversation:updated');
       socket.off('conversation:new');
+      socket.off('conversation:changed');
+      socket.off('conversation:removed');
+      socket.off('user:registered');
+      socket.off('call:history-changed');
       socket.off('call:failed');
       socket.off('message:new');
       socket.off('message:reaction_updated');
@@ -378,7 +439,7 @@ function HustMessApp() {
     if (!activeCall || !activeCall.isCaller || callAnswered) return;
     const timer = setTimeout(() => {
       setCallNotice(t('callNoAnswer'));
-      handleEndCall(0);
+      handleEndCall();
     }, 45000);
     return () => clearTimeout(timer);
   }, [activeCall?.callId, callAnswered]);
@@ -402,57 +463,24 @@ function HustMessApp() {
     : null;
   const isPartnerOnline = partnerMember ? onlineUserIds.has(partnerMember.userId) : false;
 
-  // Send Message handler with instant optimistic rendering
   const handleSendMessage = async (
     content: string,
     type: 'text' | 'image' | 'file' | 'audio' = 'text',
     attachments?: Attachment[],
-    replyTo?: { id: string; senderName: string; content: string }
+    replyTo?: { id: string; senderName: string; content: string },
   ) => {
-    if (!activeConversationId || !currentUser) return;
-
-    const tempId = `temp-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const optimisticMsg: Message = {
-      id: tempId,
-      conversationId: activeConversationId,
-      senderId: currentUser.id,
-      senderName: currentUser.name,
-      senderAvatar: currentUser.avatar,
-      content: content || '',
-      type: type || 'text',
-      attachments,
-      replyTo,
-      createdAt: new Date().toISOString(),
-      status: 'sending',
-    };
-
-    // 1. Immediately render in chat feed with 0ms delay!
-    setMessages((prev) => [...prev, optimisticMsg]);
-
-    // 2. Optimistically update sidebar conversation preview
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === activeConversationId
-          ? { ...c, lastMessage: optimisticMsg, updatedAt: optimisticMsg.createdAt }
-          : c
-      )
-    );
-
-    soundEffects.playMessageSent();
-
+    const roomId = activeConversationId;
+    if (!roomId || !currentUser) return;
+    setChatError('');
     try {
-      const sentMessage = await api.sendMessage(activeConversationId, content, type, attachments, replyTo);
-      if (sentMessage) {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === tempId ? { ...sentMessage, status: 'sent' } : m))
-        );
+      const sent = await api.sendMessage(roomId, content, type, attachments, replyTo);
+      if (openRoomId.current === roomId) {
+        setMessages((previous) => previous.some((message) => message.id === sent.id) ? previous : [...previous, sent]);
       }
-    } catch (err) {
-      console.error('[Send message error]', err);
-      // Keep optimistic message so user doesn't lose text
-      setMessages((prev) =>
-        prev.map((m) => (m.id === tempId ? { ...m, status: 'sent' } : m))
-      );
+      soundEffects.playMessageSent();
+    } catch (error) {
+      if (openRoomId.current === roomId) setChatError(error instanceof Error ? error.message : String(error));
+      throw error;
     }
   };
 
@@ -474,74 +502,55 @@ function HustMessApp() {
     }
   };
 
-  // Initiate 1-on-1 Call with instant UI response
+  async function prepareCallMedia(callType: 'audio' | 'video') {
+    const { iceServers } = await api.getRtcConfig();
+    const manager = webrtcManagerRef.current;
+    manager.iceServers = iceServers;
+    await manager.initLocalStream(callType === 'video');
+  }
+
   const handleStartCall = async (partner: User, callType: 'audio' | 'video') => {
-    if (!currentUser || activeCall || incomingCall) return;
-
+    if (!currentUser || activeCall || incomingCall || callInProgress.current) return;
+    callInProgress.current = true;
     try {
-      const callId = `call-${Date.now()}`;
-      const socket = getSocket();
-
-      // Show call modal immediately for crisp zero-latency feedback
-      setActiveCall({
-        callId,
-        partner,
-        callType,
-        isCaller: true,
-        conversationId: activeConversationId || undefined,
-      });
-
+      const room = await api.createDirectConversation(partner.id);
+      await prepareCallMedia(callType);
+      const callId = crypto.randomUUID();
+      setActiveCall({ callId, partner, callType, isCaller: true, conversationId: room.id });
       setCallAnswered(false);
-      setLocalStreamReady(false);
-
-      // Initialize local stream
-      await webrtcManagerRef.current.initLocalStream(
-        callType === 'video',
-        true,
-        currentUser.name
-      );
       setLocalStreamReady(true);
-
-      socket.emit('call:invite', {
-        targetUserId: partner.id,
-        callType,
-        conversationId: activeConversationId || 'conv-direct-1',
-        callId,
-      });
-    } catch (err) {
-      console.warn('[Call initiation error]', err);
+      pendingCallSignal.current = { event: 'call:invite', data: { targetUserId: partner.id, callType, conversationId: room.id, callId } };
+    } catch (error) {
+      webrtcManagerRef.current.close();
+      setCallNotice(t('callMediaError'));
+    } finally {
+      callInProgress.current = false;
     }
   };
 
-  // Accept Incoming Call
   const handleAcceptIncomingCall = async () => {
-    if (!incomingCall) return;
-
+    if (!incomingCall || callInProgress.current) return;
+    const call = incomingCall;
+    callInProgress.current = true;
     try {
-      await webrtcManagerRef.current.initLocalStream(
-        incomingCall.callType === 'video',
-        true
-      );
+      await prepareCallMedia(call.callType);
+      if (ringingCallId.current !== call.callId) { webrtcManagerRef.current.close(); return; }
       setLocalStreamReady(true);
       setCallAnswered(true);
-
-      const socket = getSocket();
-      socket.emit('call:accept', {
-        callId: incomingCall.callId,
-        callerUserId: incomingCall.caller.id,
-      });
-
       setActiveCall({
-        callId: incomingCall.callId,
-        partner: incomingCall.caller,
-        callType: incomingCall.callType,
-        isCaller: false,
-        conversationId: incomingCall.conversationId,
+        callId: call.callId, partner: call.caller, callType: call.callType,
+        isCaller: false, conversationId: call.conversationId,
       });
-
       setIncomingCall(null);
-    } catch (err) {
-      console.warn('[Call accept error]', err);
+      ringingCallId.current = null;
+      pendingCallSignal.current = { event: 'call:accept', data: { callId: call.callId } };
+    } catch (error) {
+      webrtcManagerRef.current.close();
+      getSocket().emit('call:reject', { callId: call.callId });
+      setIncomingCall(null);
+      setCallNotice(t('callMediaError'));
+    } finally {
+      callInProgress.current = false;
     }
   };
 
@@ -554,20 +563,12 @@ function HustMessApp() {
       callerUserId: incomingCall.caller.id,
     });
     setIncomingCall(null);
+    ringingCallId.current = null;
   };
 
   // End Call
-  const handleEndCall = (duration: number) => {
-    if (activeCall) {
-      const socket = getSocket();
-      socket.emit('call:end', {
-        targetUserId: activeCall.partner.id,
-        callId: activeCall.callId,
-        duration,
-        callType: activeCall.callType,
-        conversationId: activeCall.conversationId,
-      });
-    }
+  const handleEndCall = () => {
+    if (activeCall) getSocket().emit('call:end', { callId: activeCall.callId });
     handleCloseCall();
   };
 
@@ -582,74 +583,33 @@ function HustMessApp() {
     });
   };
 
-  // Switch demo user
   const handleLogout = () => {
-    if (activeCall) handleEndCall(0);
+    if (activeCall) handleEndCall();
     api.logout();
+    disconnectSocket();
     setShowSettings(false);
     setShowProfile(false);
     setIncomingCall(null);
+    setAllUsers([]);
     setConversations([]);
     setMessages([]);
+    setCallHistory([]);
     setActiveConversationId(null);
+    setActiveNavTab('messages');
+    setShowMobileChat(false);
     setCurrentUser(null);
   };
 
-  const handleSwitchUser = async (userId: string) => {
-    try {
-      const newUser = await api.switchDemoUser(userId);
-      setCurrentUser(newUser);
-      joinUserSocket(newUser.id);
-      const convs = await api.getConversations(newUser.id);
-      setConversations(convs);
-      if (convs.length > 0) {
-        setActiveConversationId(convs[0].id);
-      }
-    } catch (err) {
-      console.error('[Switch user error]', err);
-    }
+  const handleLogin = async (email: string, password: string) => {
+    const user = await api.login(email, password);
+    await loadChatSession(user);
   };
 
-  // Login with Google handler
-  const handleLoginWithGoogle = async (data: { email: string; name?: string; avatar?: string }) => {
-    try {
-      const u = await api.loginWithGoogle(data);
-      setCurrentUser(u);
-      joinUserSocket(u.id);
-      const convs = await api.getConversations(u.id);
-      setConversations(convs);
-      if (convs.length > 0) setActiveConversationId(convs[0].id);
-    } catch (err) {
-      console.error('[Google login error]', err);
-    }
-  };
-
-  // Login handler
-  const handleLogin = async (email: string) => {
-    try {
-      const u = await api.login(email);
-      setCurrentUser(u);
-      joinUserSocket(u.id);
-      const convs = await api.getConversations(u.id);
-      setConversations(convs);
-      if (convs.length > 0) setActiveConversationId(convs[0].id);
-    } catch (err) {
-      console.error('[Login error]', err);
-    }
-  };
-
-  const handleRegister = async (data: { name: string; email: string; mssv: string; faculty?: string; id?: string }) => {
-    try {
-      const u = await api.register(data);
-      setCurrentUser(u);
-      joinUserSocket(u.id);
-      const userList = await api.getUsers();
-      setAllUsers(userList);
-      const convs = await api.getConversations(u.id);
-      setConversations(convs);
-    } catch (err) {
-      console.error('[Register error]', err);
-    }
+  const handleRegister = async (data: RegisterInput) => {
+    await api.register(data);
+    const user = await api.login(data.email, data.password);
+    const profile = data.faculty ? await api.updateProfile({ faculty: data.faculty }) : user;
+    await loadChatSession(profile);
   };
 
   // Create or open direct chat from contacts
@@ -662,6 +622,7 @@ function HustMessApp() {
       });
       setActiveConversationId(conv.id);
       setActiveNavTab('messages');
+      setShowMobileChat(true);
     } catch (err) {
       console.error('[Direct chat error]', err);
     }
@@ -674,6 +635,7 @@ function HustMessApp() {
       setConversations((prev) => [newGroup, ...prev]);
       setActiveConversationId(newGroup.id);
       setActiveNavTab('messages');
+      setShowMobileChat(true);
     } catch (err) {
       console.error('[Create group error]', err);
     }
@@ -683,33 +645,38 @@ function HustMessApp() {
     return (
       <AuthPage
         onLogin={handleLogin}
-        onLoginWithGoogle={handleLoginWithGoogle}
         onRegister={handleRegister}
       />
     );
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#F7F8FA] text-[#18202B]">
+    <div className="flex h-dvh w-full overflow-hidden bg-[#F7F8FA] text-[#18202B]">
       {/* 1. Left Nav Rail */}
+      <div className={(activeNavTab === 'messages' && showMobileChat ? 'hidden' : 'flex') + ' md:flex shrink-0'}>
       <LeftNavRail
         activeTab={activeNavTab}
-        onTabChange={setActiveNavTab}
+        onTabChange={(tab) => {
+          setActiveNavTab(tab);
+          if (tab === 'messages') setShowMobileChat(false);
+        }}
         currentUser={currentUser}
         unreadCount={0}
         onOpenProfile={() => setShowProfile(true)}
         onOpenSettings={() => setShowSettings(true)}
         onLogout={handleLogout}
       />
+      </div>
 
       {/* 2. Middle & Main Content based on activeNavTab */}
       {activeNavTab === 'messages' && (
         <div className="flex flex-1 h-full overflow-hidden">
           {/* Conversation Sidebar */}
+          <div className={(showMobileChat && activeConversation ? 'hidden' : 'flex flex-1') + ' md:flex md:flex-none min-w-0'}>
           <ConversationSidebar
             conversations={conversations}
             activeConversationId={activeConversationId}
-            onSelectConversation={setActiveConversationId}
+            onSelectConversation={(id) => { setActiveConversationId(id); setShowMobileChat(true); }}
             onOpenNewChat={() => setShowNewChat(true)}
             onOpenNewGroup={() => setShowNewGroup(true)}
             currentUser={currentUser}
@@ -717,11 +684,16 @@ function HustMessApp() {
             allUsers={allUsers}
             onStartDirectChat={handleStartDirectChat}
           />
+          </div>
 
           {/* Main Chat Area */}
-          <div className="flex-1 flex flex-col h-full bg-white overflow-hidden relative">
+          <div className={(showMobileChat && activeConversation ? 'flex' : 'hidden') + ' md:flex flex-1 flex-col h-full min-w-0 bg-white overflow-hidden relative'}>
             {activeConversation ? (
               <>
+                <button type="button" onClick={() => { setShowMobileChat(false); setIsInfoOpen(false); }}
+                  className="md:hidden self-start px-3 py-2 flex items-center gap-2 text-xs">
+                  <ArrowLeft size={16} />{t('navMessages')}
+                </button>
                 {/* Header */}
                 <ChatHeader
                   conversation={activeConversation}
@@ -754,6 +726,15 @@ function HustMessApp() {
                   isInfoOpen={isInfoOpen}
                 />
 
+                {nextBefore && (
+                  <button type="button" disabled={loadingOlder} onClick={loadOlderMessages}
+                    className="mx-auto my-2 text-xs font-semibold text-[#B5121B] disabled:opacity-50">
+                    {t('loadOlderMessages')}
+                  </button>
+                )}
+
+                {chatError && <p role="alert" className="px-4 py-2 text-xs text-red-700">{chatError}</p>}
+
                 {/* Messages Feed */}
                 <MessageList
                   messages={messages}
@@ -767,6 +748,7 @@ function HustMessApp() {
 
                 {/* Message Composer */}
                 <MessageComposer
+                  key={activeConversation.id}
                   conversationId={activeConversation.id}
                   onSendMessage={handleSendMessage}
                   replyToMessage={replyToMessage}
@@ -795,11 +777,18 @@ function HustMessApp() {
           {/* 3. Right Info Panel (toggleable) */}
           {isInfoOpen && activeConversation && (
             <InfoPanel
+              key={activeConversation.id}
               conversation={activeConversation}
               messages={messages}
               allUsers={allUsers}
               onClose={() => setIsInfoOpen(false)}
               onlineUserIds={onlineUserIds}
+              currentUserId={currentUser.id}
+              onChangeGroupMember={async (userId, remove) => {
+                const updated = await (remove ? api.removeGroupMember : api.addGroupMember)(activeConversation.id, userId);
+                setConversations((previous) => previous.map((room) =>
+                  room.id === updated.id ? { ...room, ...updated } : room));
+              }}
             />
           )}
         </div>
@@ -849,6 +838,7 @@ function HustMessApp() {
                   onClick={() => {
                     setActiveConversationId(grp.id);
                     setActiveNavTab('messages');
+      setShowMobileChat(true);
                   }}
                   className="bg-white border border-[#E6E8ED] rounded-2xl p-5 hover:border-[#B5121B]/40 hover:shadow-md cursor-pointer transition-all"
                 >

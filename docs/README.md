@@ -17,3 +17,5 @@
 | [ROADMAP.md](ROADMAP.md) | Lộ trình |
 
 Xem thêm [CONTRIBUTING.md](../CONTRIBUTING.md) và [CHANGELOG.md](../CHANGELOG.md).
+
+- [Triển khai với Render hoặc Node.js](DEPLOY.md)

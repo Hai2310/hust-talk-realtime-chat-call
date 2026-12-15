@@ -45,11 +45,13 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [duration, setDuration] = useState(0);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [playbackBlocked, setPlaybackBlocked] = useState(false);
   const [localAudioLevel, setLocalAudioLevel] = useState(0);
   const [remoteAudioLevel, setRemoteAudioLevel] = useState(0);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const modalContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Timer only runs while the peers are actually connected
@@ -85,20 +87,16 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
       localVideoRef.current.play().catch(console.warn);
     }
 
-    // Attach remote stream callback
-    webrtcManager.onRemoteStream = (remoteStream) => {
-      if (remoteVideoRef.current) {
-        remoteVideoRef.current.srcObject = remoteStream;
-        remoteVideoRef.current.play().catch(console.warn);
-        setHasRemoteVideo(remoteStream.getVideoTracks().length > 0);
-      }
+    const attachRemoteStream = (stream: MediaStream) => {
+      const player = remoteVideoRef.current ?? remoteAudioRef.current;
+      if (!player) return;
+      player.srcObject = stream;
+      setHasRemoteVideo(stream.getVideoTracks().length > 0);
+      void player.play().then(() => setPlaybackBlocked(false)).catch(() => setPlaybackBlocked(true));
     };
 
-    if (remoteVideoRef.current && webrtcManager.remoteStream) {
-      remoteVideoRef.current.srcObject = webrtcManager.remoteStream;
-      remoteVideoRef.current.play().catch(console.warn);
-      setHasRemoteVideo(webrtcManager.remoteStream.getVideoTracks().length > 0);
-    }
+    webrtcManager.onRemoteStream = attachRemoteStream;
+    if (webrtcManager.remoteStream?.getTracks().length) attachRemoteStream(webrtcManager.remoteStream);
 
     webrtcManager.onConnectionStateChange = (state) => {
       setConnectionStatus(state);
@@ -112,8 +110,10 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
 
     return () => {
       webrtcManager.onAudioLevels = undefined;
+      webrtcManager.onRemoteStream = undefined;
+      webrtcManager.onConnectionStateChange = undefined;
     };
-  }, [webrtcManager, localStreamReady]);
+  }, [webrtcManager, localStreamReady, isVideoDisabled]);
 
   const toggleMic = () => {
     const newState = !isMicMuted;
@@ -223,6 +223,16 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
           </button>
         </div>
       </div>
+
+      {playbackBlocked && (
+        <button type="button" onClick={() => {
+          const player = remoteVideoRef.current ?? remoteAudioRef.current;
+          if (player) void player.play().then(() => setPlaybackBlocked(false)).catch(console.error);
+        }} className="mx-auto mt-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-900">
+          {t('callEnableAudio')}
+        </button>
+      )}
+      {callType === 'audio' && <audio ref={remoteAudioRef} autoPlay />}
 
       {/* Main Video / Audio Canvas */}
       <div className="flex-1 relative flex items-center justify-center p-4">

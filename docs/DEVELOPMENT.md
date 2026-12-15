@@ -3,13 +3,15 @@
 ## Chuẩn bị
 
 ```bash
-npm install          # hoặc: bun install (repo có bun.lock)
+npm ci               # dùng package-lock.json
 npm run dev          # http://localhost:3000
 npm run lint         # tsc --noEmit
 ```
 
 `npm run dev` chạy `tsx server.ts`: Express khởi động Vite ở middleware mode nên **không cần chạy
 Vite riêng**. Sửa file trong `src/` sẽ HMR; sửa `server.ts` cần khởi động lại.
+
+Tạo .env từ .env.example và đặt JWT_SECRET trước khi chạy server.
 
 ## Quy ước
 

@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { Message, User } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { attachmentUrl } from '../../services/backend';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 import {
   Check,
@@ -72,7 +73,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         scrollToBottom(isMyMessage ? 'smooth' : 'auto');
       });
     }
-  }, [messages.length, currentUser?.id]);
+  }, [messages.at(-1)?.id, currentUser?.id]);
 
   const formatMessageTime = (isoString: string) => {
     const d = new Date(isoString);
@@ -207,7 +208,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   {msg.type === 'audio' && (
                     <div className="my-1">
                       <VoiceMessagePlayer
-                        audioUrl={msg.attachments?.[0]?.url || ''}
+                        audioUrl={attachmentUrl(msg.attachments?.[0]?.url ?? '')}
                         isSender={isSender}
                       />
                     </div>
@@ -222,13 +223,13 @@ export const MessageList: React.FC<MessageListProps> = ({
                           .map((att) => (
                             <a
                               key={att.id}
-                              href={att.url}
+                              href={attachmentUrl(att.url)}
                               target="_blank"
                               rel="noreferrer"
                               className="rounded-xl overflow-hidden block border border-black/10 hover:opacity-95 transition-opacity"
                             >
                               <img
-                                src={att.url}
+                                src={attachmentUrl(att.url)}
                                 alt={att.name}
                                 loading="lazy"
                                 className="max-h-60 rounded-xl object-cover"
@@ -247,7 +248,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                           .map((att) => (
                             <a
                               key={att.id}
-                              href={att.url}
+                              href={attachmentUrl(att.url)}
                               download={att.name}
                               className={`flex items-center gap-2.5 p-2 rounded-xl transition-all ${
                                 isSender
@@ -322,7 +323,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               </div>
 
               {/* Hover Quick Actions Bar */}
-              {hoveredMsgId === msg.id && !isSending && (
+              {(hoveredMsgId === msg.id || activeReactionPickerId === msg.id) && !isSending && (
                 <div
                   className={`flex items-center gap-0.5 bg-white border border-[#E6E8ED] rounded-xl px-1.5 py-1 shadow-md z-10 transition-all ${
                     isSender ? 'mr-1' : 'ml-1'

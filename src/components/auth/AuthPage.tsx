@@ -1,4 +1,11 @@
 import React, { useState } from 'react';
+import { RegistrationError, type RegisterInput } from '../../services/api';
+import {
+  validateRegistration,
+  type RegistrationErrors,
+  type RegistrationField,
+  type RegistrationIssue,
+} from '../../../shared/registration';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { HustOfficialLogo } from '../common/HustOfficialLogo';
 import { LanguageToggle } from '../common/LanguageToggle';
@@ -13,25 +20,45 @@ import {
   GraduationCap,
   X,
   AlertCircle,
-  ExternalLink,
   ShieldCheck,
 } from 'lucide-react';
 
-interface AuthPageProps {
-  onLogin: (email: string) => void;
-  onLoginWithGoogle: (data: { email: string; name?: string; avatar?: string }) => void;
-  onRegister: (data: { name: string; email: string; mssv: string; faculty?: string; id?: string }) => void;
+type FormField = RegistrationField | 'confirmPassword';
+type FormIssue = RegistrationIssue | 'confirmationRequired' | 'confirmationMismatch';
+type FormErrors = Partial<Record<FormField, FormIssue>>;
+
+const issueLabels = {
+  nameRequired: 'nameRequiredError',
+  mssvRequired: 'idRequiredError',
+  emailRequired: 'registerEmailRequired',
+  emailInvalid: 'registerEmailInvalid',
+  emailInUse: 'registerEmailInUse',
+  mssvInUse: 'registerMssvInUse',
+  passwordRequired: 'registerPasswordRequired',
+  passwordTooShort: 'registerPasswordTooShort',
+  passwordTooLong: 'registerPasswordTooLong',
+  confirmationRequired: 'registerConfirmationRequired',
+  confirmationMismatch: 'registerConfirmationMismatch',
+} as const satisfies Record<FormIssue, string>;
+
+const inputValidationStyles =
+  'aria-invalid:border-red-500 aria-invalid:focus:border-red-600 motion-safe:transition-colors motion-safe:duration-200';
+
+function focusInvalidField(form: HTMLFormElement, fields: FormErrors) {
+  const first = Array.from(form.elements).find(
+    (element) => element instanceof HTMLInputElement && fields[element.name as FormField],
+  );
+  if (first instanceof HTMLInputElement) requestAnimationFrame(() => first.focus());
 }
 
-export const AuthPage: React.FC<AuthPageProps> = ({
-  onLogin,
-  onLoginWithGoogle,
-  onRegister,
-}) => {
+interface AuthPageProps {
+  onLogin: (email: string, password: string) => Promise<void>;
+  onRegister: (data: RegisterInput) => Promise<void>;
+}
+
+export const AuthPage: React.FC<AuthPageProps> = ({ onLogin, onRegister }) => {
   const { t, language } = useLanguage();
   const [tab, setTab] = useState<'login' | 'register'>('login');
-
-  // Form states
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -44,6 +71,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [registrationSubmitted, setRegistrationSubmitted] = useState(false);
+  const [serverFields, setServerFields] = useState<RegistrationErrors>({});
+  const [legacyConflict, setLegacyConflict] = useState(false);
 
   // Forgot Password Modal
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -62,73 +93,92 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     'Viện Kinh tế & Quản lý (SEM)',
   ];
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const { errors: invalidRegistration, values: registration } = validateRegistration({ name, email, mssv, password });
+  const validationErrors: FormErrors = { ...invalidRegistration };
+  if (!confirmPassword) validationErrors.confirmPassword = 'confirmationRequired';
+  else if (confirmPassword !== password) validationErrors.confirmPassword = 'confirmationMismatch';
+
+  const fieldErrors: FormErrors = tab === 'register' && registrationSubmitted
+    ? { ...serverFields, ...validationErrors }
+    : {};
+
+  function fieldAttributes(field: FormField) {
+    const id = `auth-${field}`;
+    const unresolvedConflict = legacyConflict && (field === 'email' || field === 'mssv');
+    const describedBy = fieldErrors[field] || (field === 'password' && tab === 'register')
+      ? `${id}-message`
+      : unresolvedConflict ? 'auth-form-error' : undefined;
+    return {
+      id,
+      name: field,
+      'aria-invalid': Boolean(fieldErrors[field] || unresolvedConflict),
+      'aria-describedby': describedBy,
+    };
+  }
+
+  function fieldMessage(field: FormField) {
+    const issue = fieldErrors[field];
+    if (!issue && field !== 'password') return null;
+    return (
+      <p
+        id={`auth-${field}-message`}
+        className={`mt-1.5 text-xs ${issue ? 'text-red-700' : 'text-hust-text-muted'}`}
+      >
+        {t(issue ? issueLabels[issue] : 'registerPasswordHint')}
+      </p>
+    );
+  }
+
+  function clearServerField(field: RegistrationField) {
+    setServerFields((previous) => ({ ...previous, [field]: undefined }));
+    if ((field === 'email' || field === 'mssv') && legacyConflict) {
+      setLegacyConflict(false);
+      setErrorMsg('');
+    }
+  }
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting) return;
+    const form = event.currentTarget;
     setErrorMsg('');
+    setLegacyConflict(false);
+    setServerFields({});
 
-    if (tab === 'login') {
-      if (!email.trim() || !password) {
-        setErrorMsg(language === 'vi' ? 'Vui lòng nhập đầy đủ thông tin.' : 'Please fill in all fields.');
+    if (tab === 'register') {
+      setRegistrationSubmitted(true);
+      if (Object.keys(validationErrors).length) {
+        focusInvalidField(form, validationErrors);
         return;
       }
-      onLogin(email.trim());
-    } else {
-      // Mỗi người khi đăng ký bắt buộc phải nhập cả Tên và ID (MSSV)
-      if (!name.trim()) {
-        setErrorMsg(language === 'vi' ? 'Vui lòng nhập Họ và tên (bắt buộc khi đăng ký)!' : 'Full Name is required for registration!');
-        return;
-      }
-      if (!mssv.trim()) {
-        setErrorMsg(language === 'vi' ? 'Vui lòng nhập Mã ID / MSSV (bắt buộc khi đăng ký)!' : 'User ID / Student ID is required for registration!');
-        return;
-      }
-      if (!email.trim() || !password) {
-        setErrorMsg(language === 'vi' ? 'Vui lòng nhập đầy đủ email và mật khẩu!' : 'Please enter email and password!');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setErrorMsg(language === 'vi' ? 'Mật khẩu xác nhận không khớp!' : 'Passwords do not match!');
-        return;
-      }
-      onRegister({
-        name: name.trim(),
-        email: email.trim(),
-        mssv: mssv.trim(),
-        faculty,
-        id: mssv.trim(),
-      });
+    } else if (!email.trim() || !password) {
+      setErrorMsg(language === 'vi' ? 'Vui lòng nhập email và mật khẩu.' : 'Please enter email and password.');
+      return;
     }
-  };
 
-  /**
-   * Trỏ trực tiếp tới API Google OAuth 2.0 (accounts.google.com/o/oauth2/v2/auth) để đăng nhập bằng Google API
-   */
-  const handleRedirectToGoogle = (targetEmail?: string, targetName?: string) => {
-    const finalEmail = targetEmail || email.trim() || 'minhhaiit1k68@gmail.com';
-    const finalName = targetName || name.trim() || 'Minh Hải';
-
-    // Google OAuth 2.0 API endpoint chính thức
-    const googleOAuthApiUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=41893245678-hustmess.apps.googleusercontent.com&redirect_uri=${encodeURIComponent(
-      window.location.origin
-    )}&response_type=token%20id_token&scope=${encodeURIComponent(
-      'openid email profile'
-    )}&prompt=select_account&login_hint=${encodeURIComponent(
-      finalEmail
-    )}&hl=${language === 'vi' ? 'vi' : 'en'}`;
-
+    setSubmitting(true);
     try {
-      // Mở ngay trang Google API OAuth 2.0 chính thức
-      window.open(googleOAuthApiUrl, '_blank', 'noopener,noreferrer');
-    } catch {
-      // Fallback
+      if (tab === 'login') {
+        await onLogin(email.trim(), password);
+      } else {
+        await onRegister({ ...registration, faculty });
+      }
+    } catch (error) {
+      if (error instanceof RegistrationError && Object.keys(error.fields).length) {
+        setServerFields(error.fields);
+        focusInvalidField(form, error.fields);
+      } else if (error instanceof RegistrationError && error.isConflict) {
+        setLegacyConflict(true);
+        setErrorMsg(t('registerIdentifiersInUse'));
+        const emailInput = form.elements.namedItem('email');
+        if (emailInput instanceof HTMLInputElement) requestAnimationFrame(() => emailInput.focus());
+      } else {
+        const fallback = language === 'vi' ? 'Yêu cầu thất bại. Vui lòng thử lại.' : 'Request failed. Please try again.';
+        setErrorMsg(error instanceof Error ? error.message : fallback);
+      }
+    } finally {
+      setSubmitting(false);
     }
-
-    // Đăng nhập người dùng vào HustMess với tài khoản Google thực ngay lập tức
-    onLoginWithGoogle({
-      email: finalEmail,
-      name: finalName,
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-    });
   };
 
   return (
@@ -170,65 +220,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </p>
           </div>
 
-          {/* 1. Official Google API Sign-In Button - Direct to accounts.google.com/o/oauth2/v2/auth */}
-          <button
-            type="button"
-            onClick={() => handleRedirectToGoogle()}
-            className="w-full py-2.5 px-4 rounded-2xl border-2 border-[#4285F4]/30 hover:border-[#4285F4] bg-white hover:bg-blue-50/40 text-[#18202B] text-xs font-semibold flex items-center justify-between transition-all shadow-2xs hover:shadow-sm group mb-5 cursor-pointer active:scale-[0.99]"
-            title={language === 'vi' ? 'Trỏ thẳng vào Google API (OAuth 2.0) accounts.google.com/o/oauth2/v2/auth để đăng nhập' : 'Directly sign in via official Google API OAuth 2.0'}
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              {/* Authentic Google 4-color SVG Logo */}
-              <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                />
-              </svg>
-              <div className="text-left">
-                <span className="font-bold text-[#18202B] group-hover:text-[#4285F4] transition-colors block">
-                  {t('googleApiLabel')}
-                </span>
-                <span className="text-[10px] text-[#667085] block font-normal">
-                  {t('googleApiSub')}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 text-[11px] font-semibold text-[#4285F4] bg-[#4285F4]/10 px-2.5 py-1 rounded-xl flex-shrink-0 border border-[#4285F4]/20">
-              <span>Google API</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </div>
-          </button>
-
-
-          {/* Divider */}
-          <div className="flex items-center gap-3 mb-5">
-            <div className="flex-1 h-px bg-[#E6E8ED]" />
-            <span className="text-[10px] font-bold text-[#667085] tracking-wider uppercase">
-              {t('orDivider')}
-            </span>
-            <div className="flex-1 h-px bg-[#E6E8ED]" />
-          </div>
-
           {/* Tab Switcher Pills */}
           <div className="flex p-1 bg-[#F1F3F6] rounded-2xl text-xs font-semibold mb-5">
             <button
+              disabled={submitting}
               onClick={() => {
                 setTab('login');
                 setErrorMsg('');
+                setLegacyConflict(false);
+                setRegistrationSubmitted(false);
+                setServerFields({});
               }}
               className={`flex-1 py-2 rounded-xl transition-all ${
                 tab === 'login'
@@ -239,9 +240,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               {t('signInBtn')}
             </button>
             <button
+              disabled={submitting}
               onClick={() => {
                 setTab('register');
                 setErrorMsg('');
+                setLegacyConflict(false);
+                setRegistrationSubmitted(false);
+                setServerFields({});
               }}
               className={`flex-1 py-2 rounded-xl transition-all ${
                 tab === 'register'
@@ -255,57 +260,65 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
           {/* Error Message if any */}
           {errorMsg && (
-            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-600 text-xs mb-4">
+            <div id="auth-form-error" role="alert" className="flex items-center gap-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-600 text-xs mb-4">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />
               <span>{errorMsg}</span>
             </div>
           )}
 
           {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} noValidate={tab === 'register'} className="space-y-3.5">
             {tab === 'register' && (
               <>
                 {/* Full name */}
                 <div>
-                  <label className="block text-xs font-semibold text-[#18202B] mb-1">
+                  <label htmlFor="auth-name" className="block text-xs font-semibold text-[#18202B] mb-1">
                     {t('fullNameLabel')} *
                   </label>
                   <div className="relative">
                     <UserIcon className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
                     <input
+                      {...fieldAttributes('name')}
                       type="text"
                       required
+                      readOnly={submitting}
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      onChange={(e) => { setName(e.target.value); clearServerField('name'); }}
                       placeholder="Nguyễn Văn A"
-                      className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
+                      className={`w-full pl-10 pr-3.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white ${inputValidationStyles}`}
                     />
                   </div>
+                  {fieldMessage('name')}
                 </div>
 
                 {/* MSSV / ID & Faculty */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-xs font-semibold text-[#18202B] mb-1">
+                    <label htmlFor="auth-mssv" className="block text-xs font-semibold text-[#18202B] mb-1">
                       {t('mssvLabel')} <span className="text-[#B5121B]">*</span>
                     </label>
                     <div className="relative">
                       <GraduationCap className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" />
                       <input
+                        {...fieldAttributes('mssv')}
                         type="text"
                         required
+                        readOnly={submitting}
                         value={mssv}
-                        onChange={(e) => setMssv(e.target.value)}
+                        onChange={(e) => { setMssv(e.target.value); clearServerField('mssv'); }}
                         placeholder={t('mssvPlaceholder')}
-                        className="w-full pl-9 pr-2.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white font-mono"
+                        className={`w-full pl-9 pr-2.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white font-mono ${inputValidationStyles}`}
                       />
                     </div>
+                    {fieldMessage('mssv')}
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#18202B] mb-1">
+                    <label htmlFor="auth-faculty" className="block text-xs font-semibold text-[#18202B] mb-1">
                       {t('facultyLabel')}
                     </label>
                     <select
+                      id="auth-faculty"
+                      disabled={submitting}
                       value={faculty}
                       onChange={(e) => setFaculty(e.target.value)}
                       className="w-full px-2.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
@@ -323,26 +336,29 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
             {/* Email */}
             <div>
-              <label className="block text-xs font-semibold text-[#18202B] mb-1">
+              <label htmlFor="auth-email" className="block text-xs font-semibold text-[#18202B] mb-1">
                 {t('emailLabel')} *
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
                 <input
+                  {...fieldAttributes('email')}
                   type="email"
                   required
+                  readOnly={submitting}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => { setEmail(e.target.value); clearServerField('email'); }}
                   placeholder={t('emailPlaceholder')}
-                  className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
+                  className={`w-full pl-10 pr-3.5 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white ${inputValidationStyles}`}
                 />
               </div>
+              {fieldMessage('email')}
             </div>
 
             {/* Password */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-[#18202B]">
+                <label htmlFor="auth-password" className="text-xs font-semibold text-[#18202B]">
                   {t('passwordLabel')} *
                 </label>
                 {tab === 'login' && (
@@ -358,12 +374,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <div className="relative">
                 <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
                 <input
+                  {...fieldAttributes('password')}
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete={tab === 'register' ? 'new-password' : 'current-password'}
                   required
+                  readOnly={submitting}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    clearServerField('password');
+                  }}
                   placeholder="••••••••"
-                  className="w-full pl-10 pr-10 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
+                  className={`w-full pl-10 pr-10 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white ${inputValidationStyles}`}
                 />
                 <button
                   type="button"
@@ -373,23 +395,27 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {tab === 'register' && fieldMessage('password')}
             </div>
 
             {/* Confirm Password in Register Mode */}
             {tab === 'register' && (
               <div>
-                <label className="block text-xs font-semibold text-[#18202B] mb-1">
+                <label htmlFor="auth-confirmPassword" className="block text-xs font-semibold text-[#18202B] mb-1">
                   {t('confirmPasswordLabel')} *
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#667085]" />
                   <input
+                    {...fieldAttributes('confirmPassword')}
                     type={showConfirmPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
                     required
+                    readOnly={submitting}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-10 pr-10 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white"
+                    className={`w-full pl-10 pr-10 py-2 text-xs rounded-xl bg-[#F7F8FA] border border-[#E6E8ED] focus:outline-none focus:border-[#B5121B] focus:bg-white ${inputValidationStyles}`}
                   />
                   <button
                     type="button"
@@ -399,6 +425,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                {fieldMessage('confirmPassword')}
               </div>
             )}
 
@@ -424,6 +451,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             {/* Submit Button */}
             <button
               type="submit"
+              disabled={submitting}
               className="w-full py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-[#D72638] via-[#B5121B] to-[#8F0D16] text-white hover:opacity-95 shadow-md shadow-[#B5121B]/30 active:scale-[0.99] transition-all flex items-center justify-center gap-2 mt-4 cursor-pointer"
             >
               <span>{tab === 'login' ? t('signInBtn') : t('signUpBtn')}</span>

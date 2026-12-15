@@ -1,18 +1,7 @@
-# Bảo mật & giới hạn hiện tại
+# Xác thực và phạm vi dữ liệu
 
-HustMess hiện là bản **demo/giáo dục**. Không triển khai công khai với dữ liệu thật trước khi xử lý các mục dưới đây.
-
-| Vấn đề | Hiện trạng | Hướng khắc phục |
-| --- | --- | --- |
-| Xác thực | Token `jwt-token-<id>` / `google-jwt-<id>` chỉ minh hoạ, không được kiểm tra | Dùng JWT ký bằng secret, kiểm tra ở middleware và ở `io.use` |
-| Danh tính người dùng | Client tự khai báo qua header `x-user-id` (dự phòng: biến toàn cục `currentActiveUserId`), không có xác thực | Gắn user vào từng request/socket từ token đã ký |
-| Đăng nhập Google | `AuthPage` chỉ mở URL OAuth; server tin `email` do client gửi tại `/api/auth/google` | Xác minh ID token Google phía server |
-| Đăng nhập email | Không có mật khẩu; email lạ rơi về user đầu tiên | Thêm mật khẩu/OTP, trả `401` khi sai |
-| CORS Socket.IO | `origin: '*'` | Giới hạn theo domain triển khai |
-| Upload | Giới hạn 50MB nhưng không lọc loại tệp; phục vụ tĩnh | Whitelist MIME, quét virus, đặt `Content-Disposition` |
-| Phân quyền hội thoại | Ai cũng đọc/gửi vào hội thoại biết `id` | Kiểm tra thành viên trước khi đọc/ghi/join phòng |
-| Lưu trữ | Trong bộ nhớ, mất khi khởi động lại | Dùng cơ sở dữ liệu |
-| Tín hiệu WebRTC | Chuyển tiếp tới mọi socket của `targetUserId` mà không kiểm tra quan hệ | Chỉ cho phép khi đang trong cuộc gọi hợp lệ |
-
-> [!WARNING]
-> Không đưa khoá bí mật vào repo. `.env*` đã được `.gitignore` (trừ `.env.example`).
+- Bcrypt bảo vệ mật khẩu trong bản lưu. JWT có thời hạn một giờ và được kiểm tra trên các API nghiệp vụ và Socket.IO.
+- Đọc/gửi tin và tương tác với tin yêu cầu là thành viên. Xóa tin yêu cầu đúng người gửi. Thêm/xóa thành viên yêu cầu quyền chủ nhóm.
+- Tín hiệu WebRTC dùng ID cuộc gọi và chỉ chuyển tiếp giữa hai socket đã vào cuộc gọi. Lịch sử gọi được lọc theo tài khoản.
+- Tệp tải lên yêu cầu đăng nhập. Server giới hạn dung lượng và định dạng, dùng tên tệp sinh ngẫu nhiên và chặn trình duyệt suy đoán kiểu nội dung. Đường dẫn tệp vẫn truy cập được nếu đã có URL. Dùng dữ liệu mẫu khi demo công khai.
+- Đặt khóa JWT và TURN ở server. Cấu hình lưu trữ phù hợp và kiểm thử trên HTTPS trước khi dùng với dữ liệu thật.

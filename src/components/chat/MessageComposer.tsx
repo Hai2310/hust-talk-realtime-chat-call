@@ -21,7 +21,7 @@ interface MessageComposerProps {
     type?: 'text' | 'image' | 'file' | 'audio',
     attachments?: Attachment[],
     replyTo?: { id: string; senderName: string; content: string }
-  ) => void;
+  ) => Promise<void>;
   replyToMessage: Message | null;
   onCancelReply: () => void;
   onTyping: (isTyping: boolean) => void;
@@ -71,6 +71,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
 }) => {
   const { t, language } = useLanguage();
   const [content, setContent] = useState('');
+  const [uploadError, setUploadError] = useState('');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [pickerTab, setPickerTab] = useState<'emoji' | 'stickers' | 'quick'>('emoji');
   const [isUploading, setIsUploading] = useState(false);
@@ -131,11 +132,11 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      void handleSend();
     }
   };
 
-  const handleSend = () => {
+  const handleSend = async () => {
     const trimmed = content.trim();
     if (!trimmed) return;
 
@@ -153,7 +154,11 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     onTyping(false);
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
 
-    onSendMessage(trimmed, 'text', undefined, replyData);
+    try {
+      await onSendMessage(trimmed, 'text', undefined, replyData);
+    } catch {
+      setContent((draft) => draft || trimmed);
+    }
     if (textareaRef.current) {
       textareaRef.current.focus();
     }
@@ -163,13 +168,14 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
+    setUploadError('');
     setIsUploading(true);
     try {
       const file = files[0];
       const attachment = await api.uploadFile(file);
       const isImg = attachment.type === 'image';
 
-      onSendMessage(
+      await onSendMessage(
         isImg ? '' : file.name,
         isImg ? 'image' : 'file',
         [attachment],
@@ -183,7 +189,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
       );
       onCancelReply();
     } catch (err) {
-      console.error('[Upload error]', err);
+      setUploadError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -241,7 +247,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
       try {
         setIsUploading(true);
         const attachment = await api.uploadFile(audioBlob, `voice-${Date.now()}.webm`);
-        onSendMessage(
+        await onSendMessage(
           '',
           'audio',
           [attachment],
@@ -255,7 +261,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
         );
         onCancelReply();
       } catch (err) {
-        console.error('[Audio upload error]', err);
+        setUploadError(err instanceof Error ? err.message : String(err));
       } finally {
         setIsUploading(false);
       }
@@ -274,6 +280,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
 
   return (
     <div className="bg-white border-t border-[#E6E8ED] p-3 select-none relative">
+      {uploadError && <p role="alert" className="px-3 py-1 text-xs text-red-700">{uploadError}</p>}
       {/* Reply Banner */}
       {replyToMessage && (
         <div className="flex items-center justify-between bg-[#FFF0F1] border-l-4 border-[#B5121B] px-3 py-1.5 rounded-lg mb-2 text-xs">
@@ -432,7 +439,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                           key={sticker.label}
                           type="button"
                           onClick={() => {
-                            onSendMessage(sticker.label, 'text');
+                            void onSendMessage(sticker.label, 'text').catch(console.error);
                             setShowEmojiPicker(false);
                           }}
                           className="flex items-center gap-2 p-2 rounded-xl text-left bg-[#F7F8FA] hover:bg-[#FFF0F1] hover:border-[#B5121B]/40 border border-[#E6E8ED] transition-all group"
@@ -456,7 +463,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                           key={text}
                           type="button"
                           onClick={() => {
-                            onSendMessage(text, 'text');
+                            void onSendMessage(text, 'text').catch(console.error);
                             setShowEmojiPicker(false);
                           }}
                           className="w-full text-left p-2 rounded-xl text-xs bg-[#F7F8FA] hover:bg-[#FFF0F1] hover:text-[#B5121B] border border-[#E6E8ED] transition-all"
