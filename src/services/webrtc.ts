@@ -1,483 +1,146 @@
-// WebRTC Peer Connection Manager for HustMess
-// Engineered for ultra-smooth, low-latency audio & video calls
+// Thin WebRTC helpers. Every connection always negotiates one audio and one video
+// transceiver, so turning the camera on or sharing the screen later is just
+// replaceTrack() and never needs a second offer.
+import type { SignalData } from '../types';
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun4.l.google.com:19302' },
-  ],
-  iceCandidatePoolSize: 10,
-  bundlePolicy: 'max-bundle',
-  rtcpMuxPolicy: 'require',
-};
+export interface LocalTracks {
+  audio: MediaStreamTrack | null;
+  video: MediaStreamTrack | null;
+}
 
-export class WebRTCManager {
-  peerConnection: RTCPeerConnection | null = null;
-  localStream: MediaStream | null = null;
-  remoteStream: MediaStream | null = null;
-  screenStream: MediaStream | null = null;
-  originalVideoTrack: MediaStreamTrack | null = null;
-  canvasAnimFrame: number | null = null;
+export class Peer {
+  readonly stream = new MediaStream();
+  private pc: RTCPeerConnection;
+  private pending: RTCIceCandidateInit[] = [];
+  private queue: Promise<void> = Promise.resolve();
+  private offered = false;
+  private recover?: ReturnType<typeof setTimeout>;
 
-  // ICE candidates buffer queue to prevent dropping candidates before remote description is set
-  private iceCandidatesQueue: RTCIceCandidateInit[] = [];
-
-  // Audio level analysis
-  private audioContext: AudioContext | null = null;
-  private localAnalyser: AnalyserNode | null = null;
-  private remoteAnalyser: AnalyserNode | null = null;
-  private audioLevelInterval: any = null;
-
-  onRemoteStream?: (stream: MediaStream) => void;
-  onConnectionStateChange?: (state: RTCPeerConnectionState) => void;
-  onIceCandidate?: (candidate: RTCIceCandidate) => void;
-  onAudioLevels?: (localLevel: number, remoteLevel: number) => void;
-
-  /**
-   * Initialize local media stream.
-   * If real camera/mic is blocked, denied, or not present, creates a high-fidelity synthetic stream
-   * so video & voice calls ALWAYS work smoothly and reliably in any browser or sandbox environment.
-   */
-  async initLocalStream(
-    video: boolean = true,
-    audio: boolean = true,
-    userName: string = 'HUST Student'
-  ): Promise<MediaStream> {
-    try {
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        const constraints: MediaStreamConstraints = {
-          video: video
-            ? {
-                width: { ideal: 1280, max: 1920 },
-                height: { ideal: 720, max: 1080 },
-                frameRate: { ideal: 30, max: 60 },
-                facingMode: 'user',
-              }
-            : false,
-          audio: audio
-            ? {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-                channelCount: 1,
-                sampleRate: 48000,
-              }
-            : false,
-        };
-
-        this.localStream = await navigator.mediaDevices.getUserMedia(constraints);
-        
-        // Optimize hints for low latency WebRTC jitter buffer
-        this.localStream.getAudioTracks().forEach((track) => {
-          if ('contentHint' in track) {
-            (track as any).contentHint = 'speech';
-          }
-        });
-        if (video) {
-          this.originalVideoTrack = this.localStream.getVideoTracks()[0] || null;
-          if (this.originalVideoTrack && 'contentHint' in this.originalVideoTrack) {
-            (this.originalVideoTrack as any).contentHint = 'motion';
-          }
-        }
-
-        this.setupAudioAnalyser();
-        return this.localStream;
-      }
-    } catch (err) {
-      console.warn('[WebRTC] Native getUserMedia unavailable or denied. Using synthetic stream fallback:', err);
-    }
-
-    // High-Fidelity Synthetic Stream Fallback
-    this.localStream = this.createSyntheticStream(video, audio, userName);
-    if (video) {
-      this.originalVideoTrack = this.localStream.getVideoTracks()[0] || null;
-    }
-    this.setupAudioAnalyser();
-    return this.localStream;
-  }
-
-  /**
-   * Set up real-time audio analyzers to measure voice activity
-   */
-  private setupAudioAnalyser() {
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-
-      if (!this.audioContext || this.audioContext.state === 'closed') {
-        this.audioContext = new AudioCtx();
-      }
-      if (this.audioContext.state === 'suspended') {
-        this.audioContext.resume();
-      }
-
-      // Local stream analyzer
-      if (this.localStream && this.localStream.getAudioTracks().length > 0) {
-        const localSource = this.audioContext.createMediaStreamSource(this.localStream);
-        this.localAnalyser = this.audioContext.createAnalyser();
-        this.localAnalyser.fftSize = 64;
-        localSource.connect(this.localAnalyser);
-      }
-
-      // Start level polling timer
-      if (!this.audioLevelInterval) {
-        const localBuf = new Uint8Array(32);
-        const remoteBuf = new Uint8Array(32);
-
-        this.audioLevelInterval = setInterval(() => {
-          if (!this.onAudioLevels) return;
-
-          let localLevel = 0;
-          if (this.localAnalyser) {
-            this.localAnalyser.getByteFrequencyData(localBuf);
-            let sum = 0;
-            for (let i = 0; i < localBuf.length; i++) sum += localBuf[i];
-            localLevel = Math.min(100, Math.round((sum / (localBuf.length * 255)) * 100 * 2.5));
-          }
-
-          let remoteLevel = 0;
-          if (this.remoteAnalyser) {
-            this.remoteAnalyser.getByteFrequencyData(remoteBuf);
-            let sum = 0;
-            for (let i = 0; i < remoteBuf.length; i++) sum += remoteBuf[i];
-            remoteLevel = Math.min(100, Math.round((sum / (remoteBuf.length * 255)) * 100 * 2.5));
-          }
-
-          this.onAudioLevels(localLevel, remoteLevel);
-        }, 100);
-      }
-    } catch (e) {
-      console.warn('[WebRTC] Audio analyser setup notice:', e);
-    }
-  }
-
-  /**
-   * Creates an animated Canvas Video Track + AudioContext Audio Track
-   * providing zero-failure fallback for calls in sandboxed iframes.
-   */
-  private createSyntheticStream(video: boolean, audio: boolean, label: string): MediaStream {
-    const stream = new MediaStream();
-
-    // 1. Synthetic Video Track via Canvas
-    if (video) {
-      const canvas = document.createElement('canvas');
-      canvas.width = 640;
-      canvas.height = 480;
-      const ctx = canvas.getContext('2d');
-
-      let frame = 0;
-      const render = () => {
-        if (!ctx) return;
-        frame++;
-
-        // Gradient background
-        const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
-        grad.addColorStop(0, '#18202B');
-        grad.addColorStop(1, '#8F0D16');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        // Pulsing radar circles
-        const pulse = (Math.sin(frame * 0.05) + 1) * 20;
-        ctx.beginPath();
-        ctx.arc(canvas.width / 2, canvas.height / 2 - 20, 60 + pulse, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(215, 38, 56, 0.4)';
-        ctx.lineWidth = 3;
-        ctx.stroke();
-
-        // Avatar circle
-        ctx.beginPath();
-        ctx.arc(canvas.width / 2, canvas.height / 2 - 20, 50, 0, Math.PI * 2);
-        ctx.fillStyle = '#B5121B';
-        ctx.fill();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 4;
-        ctx.stroke();
-
-        // Avatar icon
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 36px "Be Vietnam Pro", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(label.charAt(0) || 'H', canvas.width / 2, canvas.height / 2 - 8);
-
-        // Labels
-        ctx.font = 'bold 20px "Be Vietnam Pro", sans-serif';
-        ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 70);
-
-        ctx.font = '13px "Be Vietnam Pro", sans-serif';
-        ctx.fillStyle = '#16A34A';
-        ctx.fillText('● WebRTC HD Camera Active', canvas.width / 2, canvas.height / 2 + 100);
-
-        this.canvasAnimFrame = requestAnimationFrame(render);
-      };
-      render();
-
-      const canvasStream = (canvas as any).captureStream ? canvas.captureStream(30) : null;
-      const vTrack = canvasStream?.getVideoTracks()[0];
-      if (vTrack) stream.addTrack(vTrack);
-    }
-
-    // 2. Synthetic Audio Track via AudioContext
-    if (audio) {
-      try {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) {
-          const actx = new AudioCtx();
-          const dest = actx.createMediaStreamDestination();
-          const osc = actx.createOscillator();
-          const gain = actx.createGain();
-          gain.gain.value = 0.001; // subtle carrier to keep track alive
-          osc.connect(gain);
-          gain.connect(dest);
-          osc.start();
-
-          const aTrack = dest.stream.getAudioTracks()[0];
-          if (aTrack) stream.addTrack(aTrack);
-        }
-      } catch (aErr) {
-        console.warn('[WebRTC] Synthetic audio track error:', aErr);
-      }
-    }
-
-    return stream;
-  }
-
-  createPeerConnection(): RTCPeerConnection {
-    if (this.peerConnection) {
-      this.close();
-    }
-
-    this.peerConnection = new RTCPeerConnection(RTC_CONFIG);
-    this.remoteStream = new MediaStream();
-    this.iceCandidatesQueue = [];
-
-    // Add local tracks to peer connection
-    if (this.localStream) {
-      this.localStream.getTracks().forEach((track) => {
-        if (this.peerConnection && this.localStream) {
-          this.peerConnection.addTrack(track, this.localStream);
-        }
-      });
-    }
-
-    // Handle incoming remote tracks
-    this.peerConnection.ontrack = (event) => {
-      if (event.streams && event.streams[0]) {
-        this.remoteStream = event.streams[0];
-      } else if (this.remoteStream) {
-        this.remoteStream.addTrack(event.track);
-      }
-
-      if (this.remoteStream) {
-        this.onRemoteStream?.(this.remoteStream);
-
-        // Attach remote audio analyzer
-        if (this.audioContext && this.remoteStream.getAudioTracks().length > 0) {
-          try {
-            const remoteSource = this.audioContext.createMediaStreamSource(this.remoteStream);
-            this.remoteAnalyser = this.audioContext.createAnalyser();
-            this.remoteAnalyser.fftSize = 64;
-            remoteSource.connect(this.remoteAnalyser);
-          } catch (e) {
-            console.warn('[WebRTC] Remote analyser hook notice:', e);
-          }
-        }
+  constructor(
+    iceServers: RTCIceServer[],
+    private local: () => LocalTracks,
+    private send: (data: SignalData) => void,
+    onState: (state: RTCPeerConnectionState) => void
+  ) {
+    this.pc = new RTCPeerConnection({ iceServers });
+    this.pc.onicecandidate = (e) => e.candidate && this.send({ candidate: e.candidate.toJSON() });
+    this.pc.onconnectionstatechange = () => {
+      const state = this.pc.connectionState;
+      onState(state);
+      // The side that made the offer retries the network path (wifi to 4G, brief drops)
+      clearTimeout(this.recover);
+      if (this.offered && (state === 'disconnected' || state === 'failed')) {
+        this.recover = setTimeout(() => this.restartIce(), state === 'failed' ? 0 : 3000);
       }
     };
-
-    // Handle ICE candidates
-    this.peerConnection.onicecandidate = (event) => {
-      if (event.candidate && this.onIceCandidate) {
-        this.onIceCandidate(event.candidate);
-      }
-    };
-
-    // Connection state changes
-    this.peerConnection.onconnectionstatechange = () => {
-      if (this.peerConnection) {
-        this.onConnectionStateChange?.(this.peerConnection.connectionState);
-      }
-    };
-
-    return this.peerConnection;
+    this.pc.ontrack = (e) => this.stream.addTrack(e.track);
   }
 
-  async createOffer(): Promise<RTCSessionDescriptionInit> {
-    if (!this.peerConnection) this.createPeerConnection();
-    const offer = await this.peerConnection!.createOffer({
-      offerToReceiveAudio: true,
-      offerToReceiveVideo: true,
+  /** Called by the side that starts the negotiation. */
+  offer() {
+    this.offered = true;
+    return this.run(async () => {
+      const tracks = this.local();
+      this.pc.addTransceiver(tracks.audio ?? 'audio', { direction: 'sendrecv' });
+      this.pc.addTransceiver(tracks.video ?? 'video', { direction: 'sendrecv' });
+      await this.pc.setLocalDescription(await this.pc.createOffer());
+      this.send({ description: this.pc.localDescription!.toJSON() });
     });
-    await this.peerConnection!.setLocalDescription(offer);
-    return offer;
   }
 
-  async handleOffer(offer: RTCSessionDescriptionInit): Promise<RTCSessionDescriptionInit> {
-    if (!this.peerConnection) this.createPeerConnection();
-    await this.peerConnection!.setRemoteDescription(new RTCSessionDescription(offer));
-    await this.drainIceCandidates();
-
-    const answer = await this.peerConnection!.createAnswer();
-    await this.peerConnection!.setLocalDescription(answer);
-    return answer;
+  private restartIce() {
+    return this.run(async () => {
+      if (this.pc.signalingState === 'closed' || this.pc.connectionState === 'connected') return;
+      await this.pc.setLocalDescription(await this.pc.createOffer({ iceRestart: true }));
+      this.send({ description: this.pc.localDescription!.toJSON() });
+    });
   }
 
-  async handleAnswer(answer: RTCSessionDescriptionInit): Promise<void> {
-    if (this.peerConnection && this.peerConnection.signalingState !== 'stable') {
-      await this.peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
-      await this.drainIceCandidates();
-    }
-  }
-
-  async addIceCandidate(candidate: RTCIceCandidateInit): Promise<void> {
-    if (!this.peerConnection || !this.peerConnection.remoteDescription) {
-      // Buffer until remote description is set
-      this.iceCandidatesQueue.push(candidate);
-      return;
-    }
-
-    try {
-      await this.peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
-    } catch (err) {
-      console.warn('[WebRTC] Error adding ICE candidate:', err);
-    }
-  }
-
-  private async drainIceCandidates(): Promise<void> {
-    if (!this.peerConnection || !this.peerConnection.remoteDescription) return;
-
-    while (this.iceCandidatesQueue.length > 0) {
-      const candidate = this.iceCandidatesQueue.shift();
-      if (candidate) {
-        try {
-          await this.peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
-        } catch (err) {
-          console.warn('[WebRTC] Error draining queued ICE candidate:', err);
+  receive(data: SignalData) {
+    return this.run(async () => {
+      if (data.description) {
+        await this.pc.setRemoteDescription(data.description);
+        if (data.description.type === 'offer') {
+          const tracks = this.local();
+          for (const t of this.pc.getTransceivers()) {
+            t.direction = 'sendrecv';
+            await t.sender.replaceTrack(tracks[t.receiver.track.kind as keyof LocalTracks]);
+          }
+          await this.pc.setLocalDescription(await this.pc.createAnswer());
+          this.send({ description: this.pc.localDescription!.toJSON() });
         }
+        for (const c of this.pending.splice(0)) await this.pc.addIceCandidate(c);
+      } else if (data.candidate) {
+        if (this.pc.remoteDescription) await this.pc.addIceCandidate(data.candidate);
+        else this.pending.push(data.candidate);
       }
-    }
+    });
   }
 
-  /** Current round-trip time (ms) of the selected ICE candidate pair, if known. */
-  async getRoundTripTimeMs(): Promise<number | null> {
-    if (!this.peerConnection) return null;
-    try {
-      const stats = await this.peerConnection.getStats();
-      let rtt: number | null = null;
-      stats.forEach((report) => {
-        if (
-          report.type === 'candidate-pair' &&
-          report.state === 'succeeded' &&
-          (report.nominated || report.selected) &&
-          typeof report.currentRoundTripTime === 'number'
-        ) {
-          rtt = Math.round(report.currentRoundTripTime * 1000);
-        }
-      });
-      return rtt;
-    } catch {
-      return null;
-    }
+  setTrack(kind: 'audio' | 'video', track: MediaStreamTrack | null) {
+    const t = this.pc.getTransceivers().find((x) => x.receiver.track.kind === kind);
+    t?.sender.replaceTrack(track).catch(console.warn);
   }
 
-  toggleAudio(enabled?: boolean): boolean {
-    if (!this.localStream) return false;
-    const audioTrack = this.localStream.getAudioTracks()[0];
-    if (audioTrack) {
-      audioTrack.enabled = enabled !== undefined ? enabled : !audioTrack.enabled;
-      return audioTrack.enabled;
-    }
-    return false;
-  }
-
-  toggleVideo(enabled?: boolean): boolean {
-    if (!this.localStream) return false;
-    const videoTrack = this.localStream.getVideoTracks()[0];
-    if (videoTrack) {
-      videoTrack.enabled = enabled !== undefined ? enabled : !videoTrack.enabled;
-      return videoTrack.enabled;
-    }
-    return false;
-  }
-
-  async startScreenShare(): Promise<MediaStream | null> {
-    try {
-      this.screenStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: true,
-      });
-
-      const screenVideoTrack = this.screenStream.getVideoTracks()[0];
-      if (screenVideoTrack && this.peerConnection) {
-        const senders = this.peerConnection.getSenders();
-        const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
-        if (videoSender) {
-          await videoSender.replaceTrack(screenVideoTrack);
-        }
-
-        screenVideoTrack.onended = () => {
-          this.stopScreenShare();
-        };
+  async roundTripMs(): Promise<number | null> {
+    const stats = await this.pc.getStats();
+    let value: number | null = null;
+    stats.forEach((r) => {
+      if (r.type === 'candidate-pair' && r.nominated && typeof r.currentRoundTripTime === 'number') {
+        value = Math.round(r.currentRoundTripTime * 1000);
       }
-      return this.screenStream;
-    } catch (err) {
-      console.warn('[WebRTC] getDisplayMedia error:', err);
-      return null;
-    }
-  }
-
-  async stopScreenShare() {
-    if (this.screenStream) {
-      this.screenStream.getTracks().forEach((t) => t.stop());
-      this.screenStream = null;
-    }
-
-    if (this.originalVideoTrack && this.peerConnection) {
-      const senders = this.peerConnection.getSenders();
-      const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
-      if (videoSender) {
-        await videoSender.replaceTrack(this.originalVideoTrack);
-      }
-    }
+    });
+    return value;
   }
 
   close() {
-    if (this.audioLevelInterval) {
-      clearInterval(this.audioLevelInterval);
-      this.audioLevelInterval = null;
-    }
+    clearTimeout(this.recover);
+    this.pc.close();
+  }
 
-    if (this.canvasAnimFrame) {
-      cancelAnimationFrame(this.canvasAnimFrame);
-      this.canvasAnimFrame = null;
-    }
+  private run(task: () => Promise<void>) {
+    this.queue = this.queue.then(task).catch((err) => console.warn('[webrtc]', err));
+    return this.queue;
+  }
+}
 
-    this.stopScreenShare();
+const AUDIO: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+export const VIDEO: MediaTrackConstraints = { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' };
 
-    if (this.localStream) {
-      this.localStream.getTracks().forEach((track) => track.stop());
-      this.localStream = null;
-    }
-
-    if (this.peerConnection) {
-      this.peerConnection.close();
-      this.peerConnection = null;
-    }
-
-    this.remoteStream = null;
-    this.originalVideoTrack = null;
-    this.iceCandidatesQueue = [];
-
-    if (this.audioContext && this.audioContext.state !== 'closed') {
-      try {
-        this.audioContext.close();
-      } catch {
-        // ignore
-      }
-      this.audioContext = null;
+/** Gets what it can: mic + camera, then mic only, then nothing (listen only). */
+export async function getLocalTracks(wantVideo: boolean): Promise<LocalTracks> {
+  const devices = navigator.mediaDevices;
+  if (!devices?.getUserMedia) return { audio: null, video: null };
+  const attempts: MediaStreamConstraints[] = wantVideo
+    ? [{ audio: AUDIO, video: VIDEO }, { audio: AUDIO }, { video: VIDEO }]
+    : [{ audio: AUDIO }];
+  for (const constraints of attempts) {
+    try {
+      const stream = await devices.getUserMedia(constraints);
+      return { audio: stream.getAudioTracks()[0] || null, video: stream.getVideoTracks()[0] || null };
+    } catch {
+      // try the next, smaller request
     }
   }
+  return { audio: null, video: null };
+}
+
+/** Reports loudness (0..1) of a stream about ten times a second. */
+export function watchVolume(stream: MediaStream, onLevel: (level: number) => void): () => void {
+  if (stream.getAudioTracks().length === 0) return () => {};
+  const context = new AudioContext();
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 256;
+  context.createMediaStreamSource(stream).connect(analyser);
+  const data = new Uint8Array(analyser.fftSize);
+  const timer = setInterval(() => {
+    analyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (const v of data) sum += (v - 128) ** 2;
+    onLevel(Math.min(1, Math.sqrt(sum / data.length) / 40));
+  }, 100);
+  return () => {
+    clearInterval(timer);
+    context.close().catch(() => {});
+  };
 }
