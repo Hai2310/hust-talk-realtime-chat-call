@@ -1,17 +1,26 @@
+// Types shared by the server and the client.
+
 export type UserStatus = 'online' | 'away' | 'busy' | 'offline';
 
 export interface User {
   id: string;
   name: string;
   email: string;
-  avatar: string;
-  mssv?: string; // Student ID (Mã số sinh viên HUST, e.g., 20210001)
-  faculty?: string; // e.g., Trường CNTT & TT, Điện - Điện tử
+  avatar?: string;
+  mssv?: string;
+  faculty?: string;
   bio?: string;
+  /** Effective presence as seen by others. */
   status: UserStatus;
   statusMessage?: string;
   lastSeen?: string;
-  role?: 'student' | 'lecturer' | 'admin';
+  role: 'student' | 'lecturer';
+}
+
+/** The signed-in user, with private preferences. */
+export interface Me extends User {
+  preferredStatus: Exclude<UserStatus, 'offline'>;
+  showOnline: boolean;
 }
 
 export interface Attachment {
@@ -19,81 +28,128 @@ export interface Attachment {
   name: string;
   url: string;
   size: number;
-  type: 'image' | 'video' | 'audio' | 'document' | 'file';
+  type: 'image' | 'video' | 'audio' | 'file';
   mimeType: string;
+  /** Seconds, for voice messages. */
+  duration?: number;
 }
 
 export interface Reaction {
   emoji: string;
   userId: string;
-  userName: string;
 }
+
+export type CallKind = 'audio' | 'video';
+export type CallStatus = 'completed' | 'missed' | 'rejected' | 'cancelled';
+
+export interface ReplyRef {
+  id: string;
+  senderId: string;
+  content: string;
+}
+
+export type SystemEvent =
+  | 'group_created'
+  | 'members_added'
+  | 'member_removed'
+  | 'member_left'
+  | 'group_renamed';
 
 export interface Message {
   id: string;
   conversationId: string;
   senderId: string;
-  senderName: string;
-  senderAvatar: string;
+  type: 'text' | 'image' | 'file' | 'audio' | 'call' | 'system';
   content: string;
-  type: 'text' | 'image' | 'file' | 'audio' | 'call_log' | 'system';
   attachments?: Attachment[];
-  replyTo?: {
-    id: string;
-    senderName: string;
-    content: string;
-  };
+  replyTo?: ReplyRef;
   reactions?: Reaction[];
   isPinned?: boolean;
-  isEdited?: boolean;
+  forwarded?: boolean;
+  editedAt?: string;
+  deletedAt?: string;
   createdAt: string;
-  status?: 'sending' | 'sent' | 'delivered' | 'read';
+  call?: { kind: CallKind; status: CallStatus; duration: number; group?: boolean };
+  system?: { event: SystemEvent; targetIds?: string[]; value?: string };
+  /** Set by the sending client to match its optimistic copy. */
+  clientId?: string;
+  /** Client only. */
+  pending?: 'sending' | 'failed';
 }
 
-export type ConversationType = 'direct' | 'group';
+export type MemberRole = 'owner' | 'admin' | 'member';
 
 export interface ConversationMember {
   userId: string;
-  role: 'owner' | 'admin' | 'member';
+  role: MemberRole;
   joinedAt: string;
+  lastReadAt?: string;
 }
 
 export interface Conversation {
   id: string;
-  type: ConversationType;
+  type: 'direct' | 'group';
+  /** Groups only; direct chats take the partner's name. */
   name: string;
   avatar?: string;
   description?: string;
-  createdBy: string;
   members: ConversationMember[];
-  lastMessage?: Message;
-  unreadCount?: number;
-  isPinned?: boolean;
-  isMuted?: boolean;
   createdAt: string;
   updatedAt: string;
+  // Per viewer
+  pinned: boolean;
+  muted: boolean;
+  unreadCount: number;
+  lastMessage?: Message;
+  meeting?: { participantIds: string[]; startedAt: string };
 }
 
-export interface CallSession {
+export interface CallRecord {
   id: string;
   conversationId: string;
-  type: 'audio' | 'video';
-  caller: User;
-  receiver: User;
-  status: 'calling' | 'connected' | 'ended' | 'rejected' | 'missed';
-  startTime?: string;
-  endTime?: string;
-  duration?: number; // seconds
+  callerId: string;
+  participantIds: string[];
+  kind: CallKind;
+  status: CallStatus;
+  duration: number;
+  group: boolean;
+  createdAt: string;
 }
 
-export interface GroupRoomState {
-  roomId: string;
-  roomName: string;
-  initiator: User;
-  participants: {
-    user: User;
-    audioEnabled: boolean;
-    videoEnabled: boolean;
-    screenSharing: boolean;
-  }[];
+export interface AppNotification {
+  id: string;
+  userId: string;
+  type: 'missed_call' | 'added_to_group' | 'reaction' | 'mention' | 'meeting';
+  actorId: string;
+  conversationId: string;
+  text?: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface AppConfig {
+  iceServers: RTCIceServer[];
+  /** Set when Google sign-in is available (public Firebase web config). */
+  firebase?: { apiKey: string; authDomain: string; projectId: string; appId?: string };
+  /** Show the sample accounts on the sign-in page. */
+  demo: boolean;
+}
+
+export interface Bootstrap {
+  me: Me;
+  users: User[];
+  conversations: Conversation[];
+  notifications: AppNotification[];
+  calls: CallRecord[];
+}
+
+export interface MediaState {
+  mic: boolean;
+  cam: boolean;
+  screen: boolean;
+}
+
+export interface SignalData {
+  description?: RTCSessionDescriptionInit;
+  candidate?: RTCIceCandidateInit;
 }
