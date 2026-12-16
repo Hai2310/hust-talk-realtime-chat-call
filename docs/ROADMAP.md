@@ -1,7 +1,8 @@
 # Lộ trình
 
 - [ ] Hết hạn phiên, giới hạn đăng ký, xác minh email sinh viên.
-- [ ] Cơ sở dữ liệu thật (SQLite/PostgreSQL) và phân trang lịch sử tin nhắn.
+- [x] Cơ sở dữ liệu SQLite và phân trang lịch sử tin nhắn.
 - [ ] Web Push khi đã đóng trang.
 - [ ] SFU cho phòng họp đông người.
-- [ ] Đưa kiểm thử tự động vào repo.
+- [x] Đưa kiểm thử tự động vào repo (lưu trữ, phiên, quyền).
+- [ ] Kiểm thử tự động cho cuộc gọi và họp nhóm.

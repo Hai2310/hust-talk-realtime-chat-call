@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createServer } from 'node:http';
 import express from 'express';
 import { Server } from 'socket.io';
@@ -9,6 +12,9 @@ import { createContext } from '../server/context';
 import { setupRealtime } from '../server/realtime';
 import { apiRouter } from '../server/api';
 import { authRouter } from '../server/auth';
+import { openStore } from '../server/store';
+
+process.env.SEED_DEMO = 'false';
 
 function eventFrom(socket: ReturnType<typeof io>, event: string) {
   return new Promise<{ id?: string }>((resolve, reject) => {
@@ -21,17 +27,20 @@ async function fixture(t: import('node:test').TestContext) {
   const app = express();
   const server = createServer(app);
   const sockets = new Server(server);
-  const ctx = createContext(sockets, {
-    db: { users: [], conversations: [], messages: [], sessions: {}, calls: [], notifications: [] },
-    flush() {}, save() {},
-  });
+  const dir = mkdtempSync(path.join(tmpdir(), 'hustmess-it-'));
+  const store = openStore(dir);
+  const ctx = createContext(sockets, store);
   setupRealtime(ctx);
   app.use(express.json());
   app.use('/api/auth', authRouter(ctx));
   app.use('/api', apiRouter(ctx, '.'));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(async () => { await sockets.close(); });
+  t.after(async () => {
+    await sockets.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
   const base = 'http://127.0.0.1:' + addr.port;

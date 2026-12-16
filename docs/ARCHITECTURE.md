@@ -3,7 +3,7 @@
 Một tiến trình Node phục vụ REST API, Socket.IO và giao diện (Vite middleware khi phát triển, `dist/` khi chạy thật).
 
 ```text
-Trình duyệt ──REST (Bearer token)──▶ server/api.ts, auth.ts ──▶ server/store.ts ──▶ data/db.json
+Trình duyệt ──REST (Bearer token)──▶ server/api.ts, auth.ts ──▶ server/store.ts ──▶ data/hustmess.db (SQLite)
      │  ▲                                   │
      │  └──────── sự kiện Socket.IO ────────┘   (server/context.ts đẩy theo phòng user:<id>)
      └──── WebRTC trực tiếp giữa các trình duyệt (server/realtime.ts chỉ chuyển tín hiệu)

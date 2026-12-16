@@ -9,6 +9,7 @@ import { apiRouter } from '../server/api';
 import { tokenKey } from '../server/auth';
 import { setupRealtime } from '../server/realtime';
 import type { Database } from '../server/store';
+import { benchStore } from './bench-store';
 const app = express();
 const http = createServer(app);
 const sockets = new Server(http);
@@ -21,7 +22,7 @@ const db: Database = {
     members:['a','b'].map(userId=>({userId, role:'member',joinedAt:time}))})),
   messages: Array.from({length:50000},(_,i)=>({id:String(i),conversationId:String(i%100),senderId:'a',type:'text',content:'Test',createdAt:time,deliveredTo:['b']})),
 };
-const ctx = createContext(sockets,{db,save(){},flush(){}});
+const ctx = createContext(sockets,benchStore(db));
 setupRealtime(ctx);
 app.use(express.json());
 app.use('/api',apiRouter(ctx,'.'));

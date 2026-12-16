@@ -12,26 +12,14 @@ import { newId, now, type Store, type StoredConversation, type StoredUser } from
 
 export function createContext(io: SocketIOServer, store: Store) {
   const { db, save } = store;
+  const { messages } = store;
   const online = new Map<string, Set<string>>(); // userId -> socketIds
   const meetings = new Map<string, { startedAt: string; starterId: string; peers: Map<string, string>; everyone: Set<string> }>();
 
-  // Derived indexes share the stored objects, so edits/reactions stay visible.
-  const rooms = new Map<string, Message[]>();
-  const byId = new Map<string, Message>();
-  const indexMessage = (message: Message) => {
-    const list = rooms.get(message.conversationId) ?? [];
-    list.push(message);
-    rooms.set(message.conversationId, list);
-    byId.set(message.id, message);
-  };
-  db.messages.forEach(indexMessage);
-  const messagesFor = (id: string): readonly Message[] => rooms.get(id) ?? [];
-  const findMessage = (id: string) => byId.get(id);
-  const removeMessages = (id: string) => {
-    for (const message of messagesFor(id)) byId.delete(message.id);
-    rooms.delete(id);
-    db.messages = db.messages.filter(m => m.conversationId !== id);
-  };
+  const messagesFor = (id: string): readonly Message[] => messages.all(id);
+  // Ids come straight from request bodies, so anything that is not a string finds nothing.
+  const findMessage = (id: unknown) => (typeof id === 'string' ? messages.get(id) : undefined);
+  const removeMessages = (id: string) => void messages.removeConversation(id);
   const findUser = (id: string) => db.users.find((u) => u.id === id);
   const findConversation = (id: string) => db.conversations.find((c) => c.id === id);
   const memberOf = (conv: StoredConversation, userId: string) => conv.members.find((m) => m.userId === userId);
@@ -58,14 +46,8 @@ export function createContext(io: SocketIOServer, store: Store) {
 
   const viewConversation = (conv: StoredConversation, userId: string): Conversation => {
     const me = memberOf(conv, userId)!;
-    let lastMessage: Message | undefined;
-    let unreadCount = 0;
-    for (const m of messagesFor(conv.id)) {
-      lastMessage = m;
-      if (m.senderId !== userId && m.type !== 'system' && m.createdAt > (me.lastReadAt || me.joinedAt)) {
-        unreadCount++;
-      }
-    }
+    const lastMessage = messages.last(conv.id);
+    const unreadCount = messages.unread(conv.id, userId, me.lastReadAt || me.joinedAt);
     const meeting = meetings.get(conv.id);
     return {
       id: conv.id,
@@ -107,26 +89,25 @@ export function createContext(io: SocketIOServer, store: Store) {
   const markDelivered = (conv: StoredConversation, message: Message, userId: string) => {
     if (!needsDelivery(message, userId)) return false;
     message.deliveredTo = [...(message.deliveredTo ?? []), userId];
+    messages.update(message);
     toMembers(conv, 'message:delivered', { conversationId: conv.id, messageId: message.id, userId });
     return true;
   };
 
   /** Called when a user connects: everything sent while they were away has now arrived. */
   const deliverPending = (userId: string) => {
-    let changed = false;
-    for (const conv of db.conversations) {
-      if (!memberOf(conv, userId)) continue;
-      for (const m of messagesFor(conv.id)) {
-        if (markDelivered(conv, m, userId)) changed = true;
-      }
-    }
-    if (changed) save();
+    const mine = db.conversations.filter((c) => memberOf(c, userId));
+    const byId = new Map(mine.map((c) => [c.id, c]));
+    const ids = [...byId.keys()];
+    store.batch(() => {
+      for (const m of messages.undelivered(ids, userId)) markDelivered(byId.get(m.conversationId)!, m, userId);
+      messages.markSynced(ids, userId);
+    });
   };
 
   const addMessage = (conv: StoredConversation, message: Omit<Message, 'id' | 'conversationId' | 'createdAt'>) => {
     const full: Message = { ...message, id: newId('msg'), conversationId: conv.id, createdAt: now() };
-    db.messages.push(full);
-    indexMessage(full);
+    messages.insert(full);
     conv.updatedAt = full.createdAt;
     save();
     toMembers(conv, 'message:new', full);
@@ -141,17 +122,14 @@ export function createContext(io: SocketIOServer, store: Store) {
   const notify = (userId: string, data: Pick<AppNotification, 'type' | 'actorId' | 'conversationId' | 'text'>) => {
     if (userId === data.actorId) return;
     const item: AppNotification = { ...data, id: newId('ntf'), userId, createdAt: now(), read: false };
-    db.notifications.unshift(item);
-    // Keep the newest 100 per user
-    let seen = 0;
-    db.notifications = db.notifications.filter((n) => n.userId !== userId || ++seen <= 100);
-    save();
+    store.notifications.insert(item);
     toUser(userId, 'notification:new', item);
   };
 
   return {
     io,
     db,
+    store,
     save,
     online,
     meetings,

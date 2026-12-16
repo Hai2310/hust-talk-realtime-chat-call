@@ -84,7 +84,7 @@ async function start() {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
-    store.flush();
+    store.close();
     process.exit(0);
   });
 }

@@ -19,12 +19,12 @@ export interface AuthedRequest extends Request {
 
 export function userFromToken(ctx: Context, token?: string): StoredUser | undefined {
   if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return undefined;
-  const userId = ctx.db.sessions[tokenKey(token)];
+  const userId = ctx.store.sessions.userId(tokenKey(token));
   return userId ? ctx.findUser(userId) : undefined;
 }
 
 export function revokeSession(ctx: Context, key: string) {
-  delete ctx.db.sessions[key];
+  ctx.store.sessions.remove(key);
   ctx.io.in(`session:${key}`).disconnectSockets(true);
 }
 
@@ -62,8 +62,7 @@ export function authRouter(ctx: Context) {
 
   const startSession = (res: Response, user: StoredUser) => {
     const token = crypto.randomBytes(32).toString('hex');
-    db.sessions[tokenKey(token)] = user.id;
-    save();
+    ctx.store.sessions.create(tokenKey(token), user.id);
     res.json({ token, user: ctx.meUser(user) });
   };
 
@@ -138,7 +137,7 @@ export function authRouter(ctx: Context) {
       // Anyone could have registered this address with a password. Google proves who owns it,
       // so drop that password and its sessions.
       delete user.passwordHash;
-      for (const [key, id] of Object.entries(db.sessions)) if (id === user.id) revokeSession(ctx, key);
+      for (const key of ctx.store.sessions.keysForUser(user.id)) revokeSession(ctx, key);
       user.emailVerified = true;
     }
     startSession(res, user);
@@ -147,7 +146,6 @@ export function authRouter(ctx: Context) {
   router.post('/logout', requireAuth(ctx), (req, res) => {
     const { token } = req as AuthedRequest;
     revokeSession(ctx, tokenKey(token));
-    save();
     res.json({ ok: true });
   });
 

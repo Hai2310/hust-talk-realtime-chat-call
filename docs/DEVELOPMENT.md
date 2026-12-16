@@ -3,7 +3,7 @@
 ## Chuẩn bị
 
 ```bash
-npm install          # hoặc: bun install (repo có bun.lock)
+npm install          # Node.js 22.13 trở lên
 npm run dev          # http://localhost:3000
 npm run lint         # tsc --noEmit
 ```
@@ -36,5 +36,5 @@ Vite riêng**. Sửa file trong `src/` sẽ HMR; sửa `server.ts` hoặc `serve
 ## Thư mục sinh ra khi chạy
 
 - `uploads/` — tệp người dùng tải lên (đã được `.gitignore`).
-- `data/` — cơ sở dữ liệu JSON (đã được `.gitignore`).
+- `data/` — cơ sở dữ liệu SQLite `hustmess.db` (đã được `.gitignore`).
 - `dist/` — kết quả `npm run build`.

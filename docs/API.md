@@ -12,7 +12,7 @@ Lỗi trả về `{ "error": "<mã>" }`. Người không phải thành viên nh�
 | POST | `/api/auth/logout` | Hủy phiên |
 | GET | `/api/bootstrap` | Tôi, người dùng, hội thoại, thông báo, cuộc gọi |
 | PATCH | `/api/me` | Hồ sơ và tùy chọn |
-| POST | `/api/me/password` | Đổi mật khẩu, đăng xuất các thiết bị khác |
+| POST | `/api/me/password` | `{ current, next }`; mật khẩu mới từ 8 ký tự, tối đa 72 byte; đăng xuất các thiết bị khác |
 | POST | `/api/notifications/read` | Đánh dấu đã đọc |
 | POST | `/api/conversations/direct`, `/group` | Mở chat riêng, tạo nhóm |
 | PATCH | `/api/conversations/:id` | Tên, mô tả, ảnh (trưởng/phó nhóm) |
@@ -20,7 +20,7 @@ Lỗi trả về `{ "error": "<mã>" }`. Người không phải thành viên nh�
 | POST | `/api/conversations/:id/members` | Thêm thành viên |
 | PATCH | `/api/conversations/:id/members/:userId` | Đổi vai trò (chỉ trưởng nhóm) |
 | DELETE | `/api/conversations/:id/members/:userId` | Xóa thành viên hoặc tự rời |
-| GET | `/api/conversations/:id/messages` | Lịch sử, mới nhất trước. `?limit=` (1–100, mặc định 40) và `?before=<id tin>` để lấy trang cũ hơn; trả `{ messages, hasMore }` |
+| GET | `/api/conversations/:id/messages` | Lịch sử: trang mới nhất, xếp từ cũ đến mới. `?limit=` (1–100, mặc định 40) và `?before=<id tin>` để lấy trang cũ hơn; trả `{ messages, hasMore }` |
 | POST | `/api/conversations/:id/messages` | `content`, `attachments`, `replyToId`, `forwardOfId`, `clientId`, `type` |
 | POST | `/api/conversations/:id/read` | Đã xem |
 | PATCH | `/api/messages/:id` | Sửa tin chữ của mình |

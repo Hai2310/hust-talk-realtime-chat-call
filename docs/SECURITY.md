@@ -5,7 +5,8 @@
 - Mật khẩu băm scrypt; token phiên ngẫu nhiên, chỉ lưu bản băm SHA-256.
 - REST và socket đều xác thực bằng token; kiểm tra thành viên trước khi đọc, ghi, gọi.
 - Tệp tải lên được đổi tên, phục vụ kèm `nosniff` và CSP `sandbox`.
-- Đổi mật khẩu đăng xuất các thiết bị khác.
+- Đăng xuất và đổi mật khẩu thu hồi phiên, ngắt luôn socket đang mở.
+- Phản hồi `/api` không được lưu đệm; Vite khi phát triển không phục vụ `.env*`, `data/`.
 - ID token Firebase được kiểm tra chữ ký và dự án. Đăng nhập Google vào email đã đăng ký bằng mật khẩu
   (chưa xác minh) sẽ xóa mật khẩu đó và các phiên cũ.
 

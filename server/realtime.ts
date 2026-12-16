@@ -33,8 +33,7 @@ function recordCall(
   data: { callerId: string; participantIds: string[]; kind: CallKind; status: CallStatus; duration: number; group: boolean }
 ) {
   const record = { id: newId('call'), conversationId, createdAt: now(), ...data };
-  ctx.db.calls.unshift(record);
-  ctx.save();
+  ctx.store.calls.insert(record);
   data.participantIds.forEach((id) => ctx.toUser(id, 'call:record', record));
   const conv = ctx.findConversation(conversationId);
   if (conv) {
@@ -113,7 +112,7 @@ export function setupRealtime(ctx: Context) {
     const userId: string = socket.data.userId;
     const key = socket.data.sessionKey;
     // kiểm tra xem phiên đăng nhập còn tồn tại và thuộc đúng người dùng không
-    if (ctx.db.sessions[key] !== userId) {
+    if (ctx.store.sessions.userId(key) !== userId) {
       socket.disconnect(true);
       return;
     }

@@ -12,6 +12,8 @@
   (nay là bộ lọc).
 
 ### Thêm
+- Thu hồi phiên ngắt luôn Socket.IO; mật khẩu đổi mới từ 8 ký tự; chỉ trưởng và phó nhóm quản lý nhóm.
+- Lưu dữ liệu bằng SQLite (`data/hustmess.db`): tin nhắn có chỉ mục, phân trang và tìm kiếm FTS5 không quét toàn bộ; tự nhập `db.json` cũ ở lần chạy đầu.
 - Sửa, thu hồi, chuyển tiếp, đã xem, nhắc tên, tìm trong tin nhắn, quản lý nhóm, thông báo, đổi mật khẩu.
 - Biến `DATA_DIR`, `UPLOADS_DIR`, `SEED_DEMO`, `STUN_URL`, `TURN_*`.
 - Đăng nhập Google qua Firebase Authentication (`FIREBASE_*`).

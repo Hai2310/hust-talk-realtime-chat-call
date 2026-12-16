@@ -2,6 +2,7 @@
 import { createContext } from '../server/context';
 import { Server } from 'socket.io';
 import type { Database } from '../server/store';
+import { benchStore } from './bench-store';
 import { performance } from 'node:perf_hooks';
 const time = '2026-01-01T00:00:00Z';
 const db: Database = {
@@ -15,7 +16,7 @@ const db: Database = {
     content: 'Test', createdAt: '2026-01-02T00:00:00Z', deliveredTo: ['a'],
   })),
 };
-const ctx = createContext(new Server(), { db, save() {}, flush() {} });
+const ctx = createContext(new Server(), benchStore(db));
 function bench(name: string, run: () => void) {
   const times: number[] = [];
   for (let i = 0; i < 55; i++) {

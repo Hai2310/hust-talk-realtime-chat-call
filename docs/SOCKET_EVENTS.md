@@ -1,6 +1,6 @@
 # Sự kiện Socket.IO
 
-Kết nối với `auth: { token }`; thiếu token hợp lệ bị từ chối.
+Kết nối với `auth: { token }`; thiếu token hợp lệ bị từ chối. Khi phiên bị thu hồi (đăng xuất, đổi mật khẩu), máy chủ ngắt kết nối và client quay về màn đăng nhập.
 
 ## Server → client
 

@@ -54,8 +54,8 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
       me: ctx.meUser(user),
       users: db.users.map(ctx.publicUser),
       conversations: db.conversations.filter((c) => ctx.memberOf(c, user.id)).map((c) => ctx.viewConversation(c, user.id)),
-      notifications: db.notifications.filter((n) => n.userId === user.id),
-      calls: db.calls.filter((c) => c.participantIds.includes(user.id)),
+      notifications: ctx.store.notifications.forUser(user.id),
+      calls: ctx.store.calls.forUser(user.id),
     });
   });
 
@@ -84,18 +84,15 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
     user.passwordHash = hashPassword(next);
     // Sign out every other device
     const current = tokenKey((req as AuthedRequest).token);
-    for (const [key, id] of Object.entries(db.sessions)) {
-      if (id === user.id && key !== current) revokeSession(ctx, key);
+    for (const key of ctx.store.sessions.keysForUser(user.id)) {
+      if (key !== current) revokeSession(ctx, key);
     }
     save();
     res.json({ ok: true });
   });
 
   router.post('/notifications/read', (req, res) => {
-    db.notifications.forEach((n) => {
-      if (n.userId === me(req).id) n.read = true;
-    });
-    save();
+    ctx.store.notifications.markAllRead(me(req).id);
     res.json({ ok: true });
   });
 
@@ -180,6 +177,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
     const added = knownIds(req.body.userIds).filter((id) => !ctx.memberOf(conv, id));
     if (added.length) {
       added.forEach((userId) => conv.members.push({ userId, role: 'member', joinedAt: now() }));
+      added.forEach((userId) => ctx.store.messages.resetSync(conv.id, userId));
       system(conv, user.id, 'members_added', { targetIds: added });
       added.forEach((id) => ctx.notify(id, { type: 'added_to_group', actorId: user.id, conversationId: conv.id }));
     }
@@ -228,12 +226,9 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
 
   // ---------- messages ----------
   router.get('/conversations/:id/messages', withConv, (req, res) => {
-    const all = ctx.messagesFor(convOf(req).id);
     const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit), 10) || 40, 1), 100);
-    const before = typeof req.query.before === 'string' ? all.findIndex((m) => m.id === req.query.before) : -1;
-    const end = before === -1 ? all.length : before;
-    const start = Math.max(0, end - limit);
-    res.json({ messages: all.slice(start, end), hasMore: start > 0 });
+    const before = typeof req.query.before === 'string' ? req.query.before : undefined;
+    res.json(ctx.store.messages.page(convOf(req).id, limit, before));
   });
 
   router.post('/conversations/:id/read', withConv, (req, res) => {
@@ -324,7 +319,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
     if (!content) return res.status(400).json({ error: 'empty_message' });
     message.content = content;
     message.editedAt = now();
-    save();
+    ctx.store.messages.update(message);
     ctx.toMembers(conv, 'message:updated', message);
     ctx.pushConversation(conv);
     res.json({ message });
@@ -346,7 +341,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
       reactions: undefined,
       isPinned: false,
     });
-    save();
+    ctx.store.messages.update(message);
     ctx.toMembers(conv, 'message:updated', message);
     ctx.pushConversation(conv);
     res.json({ ok: true });
@@ -365,7 +360,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
       message.reactions.push({ emoji, userId });
       ctx.notify(message.senderId, { type: 'reaction', actorId: userId, conversationId: conv.id, text: emoji });
     }
-    save();
+    ctx.store.messages.update(message);
     ctx.toMembers(conv, 'message:updated', message);
     res.json({ ok: true });
   });
@@ -374,7 +369,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
     const found = findOwnMessage(req);
     if (!found || found.message.deletedAt) return res.status(404).json({ error: 'not_found' });
     found.message.isPinned = !found.message.isPinned;
-    save();
+    ctx.store.messages.update(found.message);
     ctx.toMembers(found.conv, 'message:updated', found.message);
     res.json({ ok: true });
   });
@@ -382,13 +377,8 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
   router.get('/search', (req, res) => {
     const q = text(req.query.q, 100).toLowerCase();
     if (q.length < 2) return res.json({ messages: [] });
-    const mine = new Set(db.conversations.filter((c) => ctx.memberOf(c, me(req).id)).map((c) => c.id));
-    const hits = db.messages.filter(
-      (m) =>
-        mine.has(m.conversationId) &&
-        (m.content.toLowerCase().includes(q) || m.attachments?.some((a) => a.name.toLowerCase().includes(q)))
-    );
-    res.json({ messages: hits.slice(-30).reverse() });
+    const mine = db.conversations.filter((c) => ctx.memberOf(c, me(req).id)).map((c) => c.id);
+    res.json({ messages: ctx.store.messages.search(mine, q, 30) });
   });
 
   // ---------- uploads ----------
