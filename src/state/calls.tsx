@@ -4,7 +4,7 @@ import { useLanguage, type TKey } from '../i18n/LanguageContext';
 import { api } from '../services/api';
 import { ask, socket } from '../services/socket';
 import { sounds } from '../services/soundEffects';
-import { getLocalTracks, Peer, VIDEO, type LocalTracks } from '../services/webrtc';
+import { getLocalTracks, Peer, VIDEO, videoBudget, type LocalTracks } from '../services/webrtc';
 import type { CallKind, CallStatus, MediaState, SignalData } from '../types';
 import { useApp } from './store';
 
@@ -108,6 +108,12 @@ function useCallsState() {
     updateCall(null);
   };
 
+  // Each meeting peer is a separate upload, so the video budget shrinks as the room grows
+  const retune = () => {
+    const budget = videoBudget(connections.current.size);
+    connections.current.forEach((p) => p.setVideoBudget(budget));
+  };
+
   const patchPeer = (peerId: string, patch: Partial<RemotePeer>) =>
     setPeers((list) => list.map((p) => (p.peerId === peerId ? { ...p, ...patch } : p)));
 
@@ -122,6 +128,7 @@ function useCallsState() {
       }
     });
     connections.current.set(peerId, peer);
+    retune();
     setPeers((list) => [
       ...list.filter((p) => p.peerId !== peerId),
       { peerId, userId, stream: peer.stream, media: remoteMedia, state: 'new' },
@@ -269,6 +276,8 @@ function useCallsState() {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
       const track = stream.getVideoTracks()[0];
       if (!callRef.current) return track.stop();
+      // Tells the encoder to keep text sharp rather than the frame rate high
+      track.contentHint = 'detail';
       track.onended = stopShare;
       screen.current = track;
       publish();
@@ -325,6 +334,7 @@ function useCallsState() {
       'meet:peer-left': ({ peerId }) => {
         connections.current.get(peerId)?.close();
         connections.current.delete(peerId);
+        retune();
         setPeers((list) => list.filter((p) => p.peerId !== peerId));
       },
       'meet:removed': ({ conversationId }) => {

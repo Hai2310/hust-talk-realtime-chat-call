@@ -50,7 +50,7 @@ function Tile({ peer, user, compact }: { peer: RemotePeer; user?: User; compact?
         ref={video}
         autoPlay
         playsInline
-        className={cx('absolute inset-0 size-full', peer.media.screen ? 'object-contain bg-black' : 'object-cover', !showVideo && 'opacity-0')}
+        className={cx('absolute inset-0 size-full bg-black object-contain', !showVideo && 'opacity-0')}
       />
       {!showVideo && (
         <>
@@ -199,7 +199,7 @@ function CallWindow() {
             playsInline
             muted
             className={cx(
-              'absolute right-6 bottom-3 aspect-video w-32 rounded-xl border-2 border-white/80 bg-black object-cover shadow-pop sm:w-52',
+              'absolute right-6 bottom-3 h-auto max-h-[40%] w-28 rounded-xl border-2 border-white/80 bg-black object-contain shadow-pop sm:w-52',
               !media.screen && '-scale-x-100'
             )}
           />
