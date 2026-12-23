@@ -9,6 +9,7 @@ import { requireAuth, revokeSession, text, tokenKey, type AuthedRequest } from '
 import type { Context } from './context';
 import { hashPassword, newId, now, verifyPassword, type StoredConversation } from './store';
 import { removeFromMeeting } from './realtime';
+import { limits } from './limits';
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const UPLOAD_URL = /^\/uploads\/[\w-]+(\.[a-z0-9]{1,8})?$/;
@@ -19,6 +20,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
   const { db, save } = ctx;
   const router = Router();
   router.use(requireAuth(ctx));
+  router.use(limits.api);
 
   const me = (req: Request) => (req as AuthedRequest).user;
 
@@ -253,7 +255,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
         duration: Number(a.duration) || undefined,
       }));
 
-  router.post('/conversations/:id/messages', withConv, (req, res) => {
+  router.post('/conversations/:id/messages', limits.send, withConv, (req, res) => {
     const conv = convOf(req);
     const user = me(req);
     let content = text(req.body.content, 5000);
@@ -393,7 +395,7 @@ export function apiRouter(ctx: Context, uploadsDir: string) {
     limits: { fileSize: MAX_UPLOAD, files: 1 },
   });
 
-  router.post('/upload', (req, res) => {
+  router.post('/upload', limits.upload, (req, res) => {
     upload.single('file')(req, res, (err: unknown) => {
       if (err) return res.status(413).json({ error: 'file_too_large' });
       const file = req.file;

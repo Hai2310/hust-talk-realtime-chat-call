@@ -1,7 +1,7 @@
 # REST API
 
 Trừ `health`, `config`, `auth/login|register|google`, mọi route cần header `Authorization: Bearer <token>`.
-Lỗi trả về `{ "error": "<mã>" }`. Người không phải thành viên nhận `404`.
+Lỗi trả về `{ "error": "<mã>" }`. Vượt giới hạn tần suất trả `429 { "error": "rate_limited" }` kèm `Retry-After` (giây); hạn mức tính theo tài khoản, xem [SECURITY.md](SECURITY.md). Người không phải thành viên nhận `404`.
 
 | Method | Đường dẫn | Việc |
 | --- | --- | --- |

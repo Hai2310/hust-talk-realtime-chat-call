@@ -4,6 +4,14 @@
 
 ## [Chưa phát hành]
 
+### Bảo mật
+- Giới hạn tần suất theo tài khoản (300 request mỗi phút, 30 tin mỗi 10 giây, 30 tệp mỗi giờ); đăng ký giới hạn theo IP với ngưỡng rộng.
+- Bật `trust proxy` cho loopback để nhận đúng IP người dùng phía sau Cloudflare Tunnel.
+
+### Cuộc gọi
+- Video không còn bị cắt khung; tăng tốc độ khởi đầu và tối đa của video, chia băng thông theo số người khi họp nhóm.
+- Ưu tiên âm thanh, thu mic mono 48 kHz; chia sẻ màn hình ưu tiên độ nét.
+
 ### Thay đổi lớn
 - Giao diện mới "Cổng Parabol" (sáng, trắng và đỏ), dùng được trên điện thoại.
 - Server tách thành `server/`; dữ liệu lưu bền trong `data/db.json`.

@@ -5,6 +5,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import type { Context } from './context';
 import { firebaseConfig, verifyFirebaseToken } from './firebase';
 import { hashPassword, newId, verifyPassword, type StoredUser } from './store';
+import { limits } from './limits';
 
 export function tokenKey(token: string){
   const hash = crypto.createHash('sha256');
@@ -87,7 +88,7 @@ export function authRouter(ctx: Context) {
     startSession(res, user);
   });
 
-  router.post('/register', (req, res) => {
+  router.post('/register', limits.register, (req, res) => {
     const { values, errors } = validateRegistration(req.body || {});
     const { name, email, mssv, password } = values;
     if (!errors.email && db.users.some((u) => u.email.toLowerCase() === email)) errors.email = 'emailInUse';

@@ -29,6 +29,11 @@ const ctx = createContext(io, store);
 setupRealtime(ctx);
 
 app.disable('x-powered-by');
+// Behind cloudflared, Nginx or Caddy every request arrives from the proxy on this machine.
+// Trusting only loopback makes req.ip the real visitor without letting outsiders forge it.
+// Set TRUST_PROXY=false when the server faces the Internet directly.
+const trustProxy = process.env.TRUST_PROXY;
+app.set('trust proxy', trustProxy === undefined || trustProxy === '' ? 'loopback' : trustProxy === 'false' ? false : trustProxy);
 app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
